@@ -1720,31 +1720,43 @@ class ResponseTests(unittest.TestCase):
             destination.rmdir()
             held.rename(destination)
 
-    def test_fallback_no_replace_fails_closed_without_temp_or_hardlink(self) -> None:
-        plan = build_plan(operation="generate", prompt="fallback fail closed")
+    def test_fallback_without_directory_descriptor_uses_path_mode(self) -> None:
+        """Without directory-descriptor traversal (`_open_secure_directory`
+        returning `None`, as it always does on Windows), `save_interaction`
+        without a pre-acquired capability now falls back to the path-mode
+        machinery (per-component symlink rejection + a snapshot
+        `(device, inode)` identity re-verified on every later check, instead
+        of a held directory descriptor) rather than failing closed. This
+        matches the Windows support this platform never actually had working
+        before this fix, and is why `tempfile.mkstemp` and `os.link` *are*
+        expected to be called here -- path-mode's `_atomic_write` uses
+        `tempfile.mkstemp` (not `os.link`) for its own atomicity, same as it
+        always has for platforms without directory-descriptor support."""
+        plan = build_plan(operation="generate", prompt="fallback path mode")
         extracted = extract_interaction(completed_response())
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with (
-                patch.object(banana_core, "_open_secure_directory", return_value=None),
-                patch.object(tempfile, "mkstemp") as make_temporary,
-                patch.object(os, "link") as make_hardlink,
-            ):
-                with self.assertRaises(BananaError) as caught:
-                    save_interaction(
-                        extracted,
-                        plan=plan,
-                        prompt="fallback fail closed",
-                        destination=root,
-                    )
+            with patch.object(banana_core, "_open_secure_directory", return_value=None):
+                artifacts = save_interaction(
+                    extracted,
+                    plan=plan,
+                    prompt="fallback path mode",
+                    destination=root,
+                )
 
+            self.assertEqual(len(artifacts), 1)
+            artifact = artifacts[0]
+            image_path = Path(artifact["path"])
+            sidecar_path = Path(artifact["metadata_path"])
+            self.assertTrue(image_path.is_file())
+            self.assertTrue(sidecar_path.is_file())
             self.assertEqual(
-                caught.exception.code, "output_exclusive_rename_unavailable"
+                hashlib.sha256(image_path.read_bytes()).hexdigest(),
+                artifact["sha256"],
             )
-            make_temporary.assert_not_called()
-            make_hardlink.assert_not_called()
-            self.assertEqual(list(root.iterdir()), [])
+            written = {p.name for p in root.iterdir()}
+            self.assertEqual(written, {image_path.name, sidecar_path.name})
 
     def test_final_bundle_stat_oserror_is_typed_and_outputs_are_retained(
         self,

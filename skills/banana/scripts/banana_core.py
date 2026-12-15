@@ -320,11 +320,28 @@ class BananaError(RuntimeError):
 
 
 class OutputPublicationCapability:
-    """Caller-owned handle binding an approved path to one directory inode."""
+    """Caller-owned handle binding an approved path to one directory inode.
 
-    def __init__(self, directory: Path, descriptor: int) -> None:
+    cerberus-patch-3.1: on platforms with directory-descriptor traversal (POSIX), the
+    capability holds a real descriptor and every later identity check is
+    descriptor bound. On platforms without it (Windows), `descriptor` /
+    `.fd` is `None` and `path_identity` instead carries the `(device,
+    inode)` pair observed when the capability was acquired; every later
+    identity check restates that snapshot against a fresh path-based stat
+    (ported forward from banana-claude 3.0.0's Windows "path mode").
+    """
+
+    def __init__(
+        self,
+        directory: Path,
+        descriptor: int | None,
+        *,
+        path_identity: tuple[int, int] | None = None,
+    ) -> None:
         self.directory = directory
         self._descriptor: int | None = descriptor
+        self._closed = False
+        self.path_identity = path_identity
 
     @property
     def descriptor(self) -> int:
@@ -336,13 +353,24 @@ class OutputPublicationCapability:
         return self._descriptor
 
     @property
+    def fd(self) -> int | None:
+        """The held directory descriptor, or `None` in path-mode. cerberus-patch-3.1"""
+        if self._closed:
+            raise BananaError(
+                "output_capability_closed",
+                "The held output publication capability is already closed.",
+            )
+        return self._descriptor
+
+    @property
     def closed(self) -> bool:
-        return self._descriptor is None
+        return self._closed
 
     def close(self) -> None:
         descriptor = self._descriptor
+        self._descriptor = None
+        self._closed = True
         if descriptor is not None:
-            self._descriptor = None
             os.close(descriptor)
 
 
@@ -2706,6 +2734,221 @@ def _approved_output_path(destination: str | Path) -> Path:
     return Path(os.path.abspath(Path(destination).expanduser()))
 
 
+# cerberus-patch-3.1: Windows path-mode fallback, ported forward from banana-claude
+# 3.0.0 (`_directory_path_matches_identity`, `_capability_directory_matches`,
+# `_reject_symlinked_path_components`, `_acquire_output_publication_path_mode`,
+# `_create_publication_receipt_path_mode`). 3.1.0 removed this fallback
+# entirely and raises `output_exclusive_rename_unavailable` instead of
+# calling it -- see infrastructure.md for the full root-cause writeup.
+
+
+def _directory_path_matches_identity(
+    path: Path, expected_identity: tuple[int, int]
+) -> bool:
+    """Path-mode sibling of `_directory_path_matches_fd` for a snapshot identity."""
+    try:
+        path_metadata = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(path_metadata.st_mode)
+        and (
+            path_metadata.st_dev,
+            path_metadata.st_ino,
+        )
+        == expected_identity
+    )
+
+
+def _capability_directory_matches(
+    directory: Path, capability: OutputPublicationCapability
+) -> bool:
+    """Directory-identity check that works for both fd-mode and path-mode."""
+    descriptor = capability.fd
+    if descriptor is not None:
+        return _directory_path_matches_fd(directory, descriptor)
+    if capability.path_identity is None:
+        return False
+    return _directory_path_matches_identity(directory, capability.path_identity)
+
+
+def _reject_symlinked_path_components(path: Path) -> None:
+    """Walk every component of an absolute path and reject a symlink among them.
+
+    Path-mode sibling of the per-component `O_NOFOLLOW` traversal that
+    `_open_secure_directory` performs via directory descriptors on POSIX.
+    """
+    current = Path(path.anchor)
+    for component in path.parts[1:]:
+        current = current / component
+        try:
+            component_metadata = os.lstat(current)
+        except OSError as exc:
+            raise BananaError(
+                "invalid_output_directory",
+                f"Output directory changed, contains a symbolic link, or cannot be opened safely: {path}",
+            ) from exc
+        if stat.S_ISLNK(component_metadata.st_mode):
+            raise BananaError(
+                "invalid_output_directory",
+                f"Output directory changed, contains a symbolic link, or cannot be opened safely: {path}",
+            )
+        if current == path and not stat.S_ISDIR(component_metadata.st_mode):
+            raise BananaError(
+                "invalid_output_directory",
+                f"Output parent is not a directory: {path}",
+            )
+
+
+def _create_publication_receipt_path_mode(
+    directory: Path, receipt_path: Path, receipt_bytes: bytes
+) -> None:
+    """Path-mode sibling of `_create_publication_receipt` (no dir_fd)."""
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{receipt_path.name}.", dir=str(directory)
+        )
+    except OSError as exc:
+        raise BananaError(
+            "output_preflight_failed",
+            "The publication capability receipt could not be created safely.",
+            details={"provider_called": False},
+        ) from exc
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(receipt_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.rename(temporary_path, receipt_path)
+        except FileExistsError as exc:
+            raise BananaError(
+                "output_preflight_conflict",
+                "Another publication capability receipt appeared during initialization.",
+                details={"provider_called": False},
+            ) from exc
+    except BaseException as exc:
+        try:
+            identity_metadata = os.lstat(temporary_path)
+            identity: tuple[int, int] | None = (
+                identity_metadata.st_dev,
+                identity_metadata.st_ino,
+            )
+        except OSError:
+            identity = None
+        if isinstance(exc, BananaError):
+            code, message, details = exc.code, exc.message, dict(exc.details)
+        else:
+            code = "output_preflight_failed"
+            message = "The publication capability receipt could not be created safely."
+            details = {}
+        details["provider_called"] = False
+        if identity is not None:
+            details["recovery_required"] = True
+            details["preflight_source"] = _unlocated_recovery_artifact(
+                identity, last_known_path=temporary_path
+            )
+        raise BananaError(code, message, details=details) from exc
+
+
+def _acquire_output_publication_path_mode(
+    directory: Path,
+) -> OutputPublicationCapability:
+    """Path-mode counterpart of `acquire_output_publication` (Windows). cerberus-patch-3.1"""
+    _reject_symlinked_path_components(directory)
+    try:
+        directory_metadata = os.stat(directory, follow_symlinks=False)
+    except OSError as exc:
+        raise BananaError(
+            "invalid_output_directory",
+            f"Output directory changed, contains a symbolic link, or cannot be opened safely: {directory}",
+        ) from exc
+    if not stat.S_ISDIR(directory_metadata.st_mode):
+        raise BananaError(
+            "invalid_output_directory",
+            f"Output directory changed, contains a symbolic link, or cannot be opened safely: {directory}",
+        )
+    directory_identity = (directory_metadata.st_dev, directory_metadata.st_ino)
+
+    receipt_name = PUBLICATION_CAPABILITY_NAME
+    receipt_path = directory / receipt_name
+    receipt_bytes = (
+        json.dumps(
+            {
+                "directory_device": directory_identity[0],
+                "directory_inode": directory_identity[1],
+                "purpose": "atomic-no-replace-publication",
+                "schema_version": 1,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    try:
+        existing = os.lstat(receipt_path)
+    except FileNotFoundError:
+        existing = None
+    except OSError as exc:
+        raise BananaError(
+            "output_preflight_failed",
+            "The publication capability receipt could not be inspected safely.",
+        ) from exc
+
+    if existing is not None:
+        if not stat.S_ISREG(existing.st_mode) or existing.st_nlink != 1:
+            raise _publication_receipt_invalid(
+                receipt_path, reason="not_one_private_single_link_regular_file"
+            )
+        try:
+            with open(receipt_path, "rb") as handle:
+                observed_bytes = handle.read(MAX_PUBLICATION_RECEIPT_BYTES + 1)
+        except OSError as exc:
+            raise BananaError(
+                "output_preflight_failed",
+                "The publication capability receipt could not be read safely.",
+            ) from exc
+        if len(observed_bytes) > MAX_PUBLICATION_RECEIPT_BYTES:
+            raise _publication_receipt_invalid(
+                receipt_path, reason="receipt_content_not_exactly_recoverable"
+            )
+        if observed_bytes != receipt_bytes:
+            stale_identity = _stale_receipt_directory_identity(observed_bytes)
+            if stale_identity is None or stale_identity == directory_identity:
+                raise _publication_receipt_invalid(
+                    receipt_path, reason="receipt_content_not_exactly_recoverable"
+                )
+            digest = hashlib.sha256(observed_bytes).hexdigest()[:16]
+            quarantine_target = directory / f"{receipt_name}.stale-{digest}"
+            try:
+                os.rename(receipt_path, quarantine_target)
+            except FileExistsError as exc:
+                raise BananaError(
+                    "output_preflight_quarantine_conflict",
+                    "The stale publication receipt quarantine name already exists. No receipt was moved or replaced.",
+                    details={
+                        "recovery_required": True,
+                        "quarantine_path": str(quarantine_target),
+                        "quarantine_collision": True,
+                    },
+                ) from exc
+            existing = None
+
+    if existing is None:
+        _create_publication_receipt_path_mode(directory, receipt_path, receipt_bytes)
+
+    if not _directory_path_matches_identity(directory, directory_identity):
+        raise BananaError(
+            "output_directory_changed",
+            "The approved output directory changed during publication preflight.",
+        )
+    return OutputPublicationCapability(
+        directory, None, path_identity=directory_identity
+    )
+
+
 def _validate_output_publication_capability(
     capability: OutputPublicationCapability,
     destination: str | Path,
@@ -2717,7 +2960,19 @@ def _validate_output_publication_capability(
             "output_capability_mismatch",
             "The held publication capability does not match the approved output directory.",
         )
-    descriptor = capability.descriptor
+    descriptor = capability.fd  # cerberus-patch-3.1: fd-mode or None (Windows path-mode)
+    if descriptor is None:
+        if capability.path_identity is None:
+            raise BananaError(
+                "output_capability_closed",
+                "The held output publication capability is unavailable.",
+            )
+        if not _directory_path_matches_identity(directory, capability.path_identity):
+            raise BananaError(
+                "output_directory_changed",
+                "The approved output directory changed after validation. No output artifact was written.",
+            )
+        return directory
     try:
         metadata = os.fstat(descriptor)
     except OSError as exc:
@@ -2954,10 +3209,7 @@ def acquire_output_publication(
     directory = _approved_output_path(destination)
     directory_descriptor = _open_secure_directory(directory)
     if directory_descriptor is None:
-        raise BananaError(
-            "output_exclusive_rename_unavailable",
-            "This platform cannot prove atomic no-replace output publication before provider execution.",
-        )
+        return _acquire_output_publication_path_mode(directory)  # cerberus-patch-3.1
 
     receipt_name = PUBLICATION_CAPABILITY_NAME
     receipt_path = directory / receipt_name
@@ -3206,9 +3458,22 @@ def _hold_output_directory(destination: str | Path) -> OutputPublicationCapabili
     directory = _approved_output_path(destination)
     descriptor = _open_secure_directory(directory)
     if descriptor is None:
-        raise BananaError(
-            "output_exclusive_rename_unavailable",
-            "This platform cannot hold the output directory for safe publication.",
+        # cerberus-patch-3.1: Windows path-mode fallback (ported from banana-claude 3.0.0).
+        _reject_symlinked_path_components(directory)
+        try:
+            metadata = os.stat(directory, follow_symlinks=False)
+        except OSError as exc:
+            raise BananaError(
+                "invalid_output_directory",
+                f"Output directory changed, contains a symbolic link, or cannot be opened safely: {directory}",
+            ) from exc
+        if not stat.S_ISDIR(metadata.st_mode):
+            raise BananaError(
+                "invalid_output_directory",
+                f"Output directory changed, contains a symbolic link, or cannot be opened safely: {directory}",
+            )
+        return OutputPublicationCapability(
+            directory, None, path_identity=(metadata.st_dev, metadata.st_ino)
         )
     return OutputPublicationCapability(directory, descriptor)
 
@@ -3317,7 +3582,13 @@ def _complete_file_receipt_matches(
         return False
 
     def receipt(metadata: os.stat_result) -> tuple[int, ...]:
-        return (
+        # cerberus-patch-3.1: ctime_ns dropped on Windows -- fstat(fd) vs stat(path)
+        # observe Windows' creation-time field via different Win32 APIs
+        # (GetFileInformationByHandle vs FindFirstFile/GetFileAttributesEx)
+        # that are not guaranteed to agree to the nanosecond for the same,
+        # unmodified file. dev+ino+mode+nlink+size+mtime_ns+exact-byte-
+        # identity already prove nothing swapped the file out from under us.
+        base = (
             metadata.st_dev,
             metadata.st_ino,
             stat.S_IFMT(metadata.st_mode),
@@ -3325,8 +3596,10 @@ def _complete_file_receipt_matches(
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
-            metadata.st_ctime_ns,
         )
+        if os.name == "nt":
+            return base
+        return base + (metadata.st_ctime_ns,)
 
     expected_mode = 0o600 if os.name != "nt" else stat.S_IMODE(held_before.st_mode)
     return bool(
@@ -3358,7 +3631,13 @@ def _complete_path_file_receipt_matches(
         return False
 
     def receipt(metadata: os.stat_result) -> tuple[int, ...]:
-        return (
+        # cerberus-patch-3.1: ctime_ns dropped on Windows -- fstat(fd) vs stat(path)
+        # observe Windows' creation-time field via different Win32 APIs
+        # (GetFileInformationByHandle vs FindFirstFile/GetFileAttributesEx)
+        # that are not guaranteed to agree to the nanosecond for the same,
+        # unmodified file. dev+ino+mode+nlink+size+mtime_ns+exact-byte-
+        # identity already prove nothing swapped the file out from under us.
+        base = (
             metadata.st_dev,
             metadata.st_ino,
             stat.S_IFMT(metadata.st_mode),
@@ -3366,8 +3645,10 @@ def _complete_path_file_receipt_matches(
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
-            metadata.st_ctime_ns,
         )
+        if os.name == "nt":
+            return base
+        return base + (metadata.st_ctime_ns,)
 
     expected_mode = 0o600 if os.name != "nt" else stat.S_IMODE(held_before.st_mode)
     return bool(
@@ -3783,6 +4064,17 @@ def _atomic_write(path: Path, data: bytes, *, replace: bool = True) -> tuple[int
                     "output_claim_changed",
                     "The temporary output changed before path publication.",
                 )
+            if os.name == "nt":
+                # cerberus-patch-3.1: Windows refuses to rename a file while a handle
+                # to it is open unless that handle requested
+                # FILE_SHARE_DELETE, which tempfile.mkstemp does not. Release
+                # the handle before the rename (this is what 3.1.0 was
+                # missing, causing OSError: [WinError 32] on every call); the
+                # post-rename checks below reopen a fresh handle on the
+                # published path and rely on st_dev/st_ino identity (stable
+                # across a rename) rather than the same live handle.
+                os.close(descriptor)
+                temporary_descriptor = None
             if replace:
                 os.replace(temporary_path, absolute)
                 publication_may_exist = True
@@ -3795,6 +4087,23 @@ def _atomic_write(path: Path, data: bytes, *, replace: bool = True) -> tuple[int
                         f"Output already exists: {absolute}. Choose a new path or explicitly replace it.",
                     ) from exc
                 publication_may_exist = True
+            if os.name == "nt":
+                # cerberus-patch-3.1: reopen with O_BINARY -- without it, os.read() on
+                # Windows stops at the first 0x1A (Ctrl-Z) byte, which real
+                # JPEG/PNG data routinely contains early, truncating the
+                # exact-bytes receipt check below.
+                reopen_flags = os.O_RDONLY
+                reopen_flags |= int(getattr(os, "O_BINARY", 0))
+                for optional_flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
+                    reopen_flags |= int(getattr(os, optional_flag, 0))
+                try:
+                    descriptor = os.open(absolute, reopen_flags)
+                except OSError as exc:
+                    raise BananaError(
+                        "output_publication_stat_failed",
+                        f"Could not verify the published output: {absolute}.",
+                    ) from exc
+                temporary_descriptor = descriptor
             try:
                 published = os.lstat(absolute)
             except OSError as exc:
@@ -4034,6 +4343,11 @@ class _RetainedBundleMember(NamedTuple):
 
 
 def _bundle_metadata_receipt(metadata: os.stat_result) -> _BundleMetadataReceipt:
+    # cerberus-patch-3.1: ctime_ns zeroed on Windows -- see OLD_RECEIPT_CLOSURE's
+    # comment above for why fstat(fd) vs stat(path) ctime_ns cannot be
+    # compared across Win32 APIs. Kept as 0 (not dropped) because this tuple
+    # is a NamedTuple with positional readers elsewhere in this module.
+    ctime_ns = 0 if os.name == "nt" else metadata.st_ctime_ns
     return _BundleMetadataReceipt(
         metadata.st_dev,
         metadata.st_ino,
@@ -4042,7 +4356,7 @@ def _bundle_metadata_receipt(metadata: os.stat_result) -> _BundleMetadataReceipt
         metadata.st_nlink,
         metadata.st_size,
         metadata.st_mtime_ns,
-        metadata.st_ctime_ns,
+        ctime_ns,
     )
 
 
@@ -4081,17 +4395,22 @@ def _descriptor_digest_and_prefix(
     return total, digest.digest(), bytes(prefix)
 
 
+def _bundle_member_public_stat(
+    directory_descriptor: int | None, path: Path
+) -> os.stat_result:
+    """Path-mode-aware public (non-held) stat of one bundle member's name. cerberus-patch-3.1"""
+    if directory_descriptor is None:
+        return os.lstat(path)
+    return os.stat(path.name, dir_fd=directory_descriptor, follow_symlinks=False)
+
+
 def _bundle_phase_a_receipt(
-    directory_descriptor: int,
+    directory_descriptor: int | None,
     member: _RetainedBundleMember,
 ) -> _BundlePhaseAReceipt | None:
     """Fully verify one held member and return its stable post-hash receipt."""
     held_before = os.fstat(member.descriptor)
-    public_before = os.stat(
-        member.path.name,
-        dir_fd=directory_descriptor,
-        follow_symlinks=False,
-    )
+    public_before = _bundle_member_public_stat(directory_descriptor, member.path)
     expected_mode = 0o600 if os.name != "nt" else stat.S_IMODE(held_before.st_mode)
     held_before_receipt = _bundle_metadata_receipt(held_before)
     public_before_receipt = _bundle_metadata_receipt(public_before)
@@ -4116,11 +4435,7 @@ def _bundle_phase_a_receipt(
         expected_size=len(member.payload),
     )
     held_after = os.fstat(member.descriptor)
-    public_after = os.stat(
-        member.path.name,
-        dir_fd=directory_descriptor,
-        follow_symlinks=False,
-    )
+    public_after = _bundle_member_public_stat(directory_descriptor, member.path)
     held_after_receipt = _bundle_metadata_receipt(held_after)
     public_after_receipt = _bundle_metadata_receipt(public_after)
     signature_matches = (
@@ -4148,18 +4463,14 @@ def _bundle_phase_a_receipt(
 
 
 def _bundle_phase_b_receipt_matches(
-    directory_descriptor: int,
+    directory_descriptor: int | None,
     member: _RetainedBundleMember,
     phase_a: _BundlePhaseAReceipt,
 ) -> bool:
     """Recheck one member at its point in the final bounded acceptance sweep."""
     held = _bundle_metadata_receipt(os.fstat(member.descriptor))
     public = _bundle_metadata_receipt(
-        os.stat(
-            member.path.name,
-            dir_fd=directory_descriptor,
-            follow_symlinks=False,
-        )
+        _bundle_member_public_stat(directory_descriptor, member.path)
     )
     phase_a_metadata = _BundleMetadataReceipt(*phase_a[:8])
     return bool(
@@ -4172,32 +4483,28 @@ def _bundle_phase_b_receipt_matches(
 
 
 def _open_retained_bundle_member(
-    directory_descriptor: int,
+    directory_descriptor: int | None,
     path: Path,
     expected_identity: tuple[int, int],
     expected: bytes,
 ) -> _RetainedBundleMember:
     """Reopen one published member and retain its stable baseline receipt."""
     flags = os.O_RDONLY
+    flags |= int(getattr(os, "O_BINARY", 0))  # cerberus-patch-3.1: Windows text-mode truncates binary reads at 0x1A
     for optional_flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
         flags |= int(getattr(os, optional_flag, 0))
     try:
-        descriptor = os.open(path.name, flags, dir_fd=directory_descriptor)
+        if directory_descriptor is None:
+            descriptor = os.open(path, flags)
+        else:
+            descriptor = os.open(path.name, flags, dir_fd=directory_descriptor)
     except OSError as exc:
         raise _bundle_drift_error() from exc
     try:
         held_before = os.fstat(descriptor)
-        public_before = os.stat(
-            path.name,
-            dir_fd=directory_descriptor,
-            follow_symlinks=False,
-        )
+        public_before = _bundle_member_public_stat(directory_descriptor, path)
         held_after = os.fstat(descriptor)
-        public_after = os.stat(
-            path.name,
-            dir_fd=directory_descriptor,
-            follow_symlinks=False,
-        )
+        public_after = _bundle_member_public_stat(directory_descriptor, path)
         baseline = _bundle_metadata_receipt(held_after)
         expected_mode = 0o600 if os.name != "nt" else baseline.mode
         if (
@@ -4649,18 +4956,21 @@ def _save_interaction_with_capability(
         for index, artifact in enumerate(artifacts)
     )
 
-    directory_descriptor = publication_capability.descriptor
+    directory_descriptor = publication_capability.fd  # cerberus-patch-3.1: None on Windows path-mode
     published: list[tuple[Path, tuple[int, int]]] = []
     retained_members: list[_RetainedBundleMember] = []
     try:
         for path, payload in publications:
-            identity = _atomic_write_at(
-                directory_descriptor,
-                path.name,
-                payload,
-                replace=False,
-                expected_directory=directory,
-            )
+            if directory_descriptor is None:
+                identity = _atomic_write(path, payload, replace=False)
+            else:
+                identity = _atomic_write_at(
+                    directory_descriptor,
+                    path.name,
+                    payload,
+                    replace=False,
+                    expected_directory=directory,
+                )
             published.append((path, identity))
             retained_members.append(
                 _open_retained_bundle_member(
@@ -4671,7 +4981,7 @@ def _save_interaction_with_capability(
                 )
             )
 
-        if not _directory_path_matches_fd(directory, directory_descriptor):
+        if not _capability_directory_matches(directory, publication_capability):
             raise _bundle_drift_error()
         phase_a_receipts: list[_BundlePhaseAReceipt] = []
         for member in retained_members:
@@ -4685,7 +4995,7 @@ def _save_interaction_with_capability(
             if receipt is None:
                 raise _bundle_drift_error()
             phase_a_receipts.append(receipt)
-        if not _directory_path_matches_fd(directory, directory_descriptor):
+        if not _capability_directory_matches(directory, publication_capability):  # cerberus-patch-3.1
             raise _bundle_drift_error()
 
         # Phase B is a bounded sequence of per-member validation points, not a
@@ -4695,7 +5005,7 @@ def _save_interaction_with_capability(
         # can mutate an earlier member before later checks or before this call
         # returns.
         for member, phase_a in zip(retained_members, phase_a_receipts, strict=True):
-            if not _directory_path_matches_fd(directory, directory_descriptor):
+            if not _capability_directory_matches(directory, publication_capability):  # cerberus-patch-3.1
                 raise _bundle_drift_error()
             try:
                 current_identity = _bundle_artifact_identity(
@@ -4711,7 +5021,7 @@ def _save_interaction_with_capability(
                 raise _bundle_drift_error() from exc
             if current_identity != member.identity or not receipt_matches:
                 raise _bundle_drift_error()
-        if not _directory_path_matches_fd(directory, directory_descriptor):
+        if not _capability_directory_matches(directory, publication_capability):  # cerberus-patch-3.1
             raise _bundle_drift_error()
     except BaseException as caught:
         failure: BaseException
