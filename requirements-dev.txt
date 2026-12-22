@@ -1,4 +1,6 @@
 # Development and release verification only. The Banana runtime remains
 # standard-library-only.
-mypy==2.4.0
-ruff==0.17.0
+mypy==2.5.0
+# Only for tests/gate/, which is shared with other repositories.
+pytest==9.2.0
+ruff==0.17.8

@@ -27,9 +27,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -53,9 +55,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
 
@@ -74,6 +78,22 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest -v tests.test_repo_contracts
+
+      - name: Run the shared approval gate tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          APPROVAL_GATE: skills/banana/scripts/approval_gate.py
+          APPROVAL_HOOKS: hooks/hooks.json
+        run: python -m pytest -p no:cacheprovider tests/gate
+
+      - name: Check for hidden characters
+        run: python3 -I tools/ci/hidden_characters.py
+
+      - name: Check that all version places agree
+        run: python3 -I tools/ci/check_versions.py
+
+      - name: Check for overdue provider facts, an error only on a tag
+        run: python3 -I tools/ci/facts_due.py
 
       - name: Verify the exact source archive
         shell: bash
@@ -96,6 +116,60 @@ jobs:
       - name: Explain local Claude validation gate
         run: echo "Run 'claude plugin validate --strict .' before release; CI never installs or calls Claude or Gemini."
 
+  # These two jobs have never run yet. They were written by reading the code. They
+  # stay out of the required "validate" job until their first green run.
+  macos:
+    name: macOS, not required yet
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run the full offline suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          # The default temporary folder lies behind the link /var, and the
+          # output code refuses to walk through links.
+          TMPDIR: ${{ runner.temp }}
+        run: python3 -m unittest discover -s tests -v
+
+  # Native Windows can plan, but it cannot generate. Only modules without POSIX
+  # file calls run here. Left out, with the reason:
+  #   test_interactions_client, test_paid_gate, test_cli_and_mcp: they publish
+  #     output, which needs O_DIRECTORY and dir_fd. Windows is refused there.
+  #   test_cost_and_presets, test_cost_migration, test_preset_migration,
+  #     test_local_scripts, test_typeset: they check POSIX modes such as 0o600.
+  #   test_legacy_cleanup: the cleanup needs dir_fd and refuses Windows.
+  #   test_installer: runs install.sh with Bash.
+  #   test_repo_contracts: runs a Bash recipe and checks the executable bit.
+  #   tests/gate: shared file, not tested on Windows by its owner.
+  windows:
+    name: Windows, planning only, not required yet
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Run the modules that need no POSIX file calls
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python -m unittest -v tests.test_models_and_plans tests.test_ci_tools
   validate:
     name: validate
     if: ${{ always() }}

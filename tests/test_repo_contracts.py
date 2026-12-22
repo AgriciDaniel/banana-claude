@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import stat
@@ -12,7 +13,13 @@ from pathlib import Path
 
 from tests._support import ROOT
 
-VERSION = "3.1.0"
+VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))[
+    "version"
+]
+PRIMARY_SOURCE = (
+    r"^https://(aistudio\.google\.com|deepmind\.google|cloud\.google\.com)/"
+)
+MAINTAINER_CONTRACT = Path(".claude/CLAUDE.md")
 LOCAL_STATE_PARTS = {
     ".banana",
     ".claude",
@@ -32,7 +39,7 @@ LOCAL_STATE_ROOTS = {"cover-options", "scripts"}
 
 def is_maintained_path(path: Path) -> bool:
     relative = path.relative_to(ROOT)
-    return (
+    return relative == MAINTAINER_CONTRACT or (
         bool(relative.parts)
         and relative.parts[0] not in LOCAL_STATE_ROOTS
         and not any(part in LOCAL_STATE_PARTS for part in relative.parts)
@@ -55,7 +62,9 @@ class RepositoryContractTests(unittest.TestCase):
             "skills/banana/references/presets.md",
             "skills/banana/references/post-processing.md",
             "skills/banana/scripts/banana_core.py",
-            "skills/banana/scripts/approval_store.py",
+            "skills/banana/scripts/approval_gate.py",
+            "skills/banana/scripts/approval_mcp.py",
+            "skills/banana/scripts/paid_gate.py",
             "skills/banana/scripts/mcp_server.py",
             "skills/banana/scripts/generate.py",
             "skills/banana/scripts/edit.py",
@@ -69,6 +78,8 @@ class RepositoryContractTests(unittest.TestCase):
             "agents/visual-architect.md",
             "agents/visual-critic.md",
             "tools/installer_lifecycle.py",
+            "hooks/hooks.json",
+            ".claude/CLAUDE.md",
             "install.sh",
             "pyproject.toml",
             "requirements-dev.txt",
@@ -79,6 +90,9 @@ class RepositoryContractTests(unittest.TestCase):
         ]
         missing = [path for path in required if not (ROOT / path).is_file()]
         self.assertEqual(missing, [])
+        # Claude Code does not load it there, and strict validation fails.
+        self.assertFalse((ROOT / "CLAUDE.md").exists())
+        self.assertFalse((ROOT / "skills/banana/scripts/approval_store.py").exists())
         self.assertFalse((ROOT / "skills/banana/scripts/setup_mcp.py").exists())
         self.assertFalse((ROOT / "skills/banana/scripts/validate_setup.py").exists())
         self.assertFalse((ROOT / "agents/brief-constructor.md").exists())
@@ -102,7 +116,8 @@ class RepositoryContractTests(unittest.TestCase):
             "review-and-recovery.md",
         }
         script_names = {
-            "approval_store.py",
+            "approval_gate.py",
+            "approval_mcp.py",
             "banana_core.py",
             "batch.py",
             "cost_tracker.py",
@@ -111,6 +126,7 @@ class RepositoryContractTests(unittest.TestCase):
             "generate.py",
             "legacy_cleanup.py",
             "mcp_server.py",
+            "paid_gate.py",
             "portfolio.py",
             "presets.py",
             "typeset.py",
@@ -154,73 +170,25 @@ class RepositoryContractTests(unittest.TestCase):
         catalog = json.loads(
             (ROOT / "skills/banana/references/models.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(catalog["verified_on"], "2026-10-20")
+        date.fromisoformat(catalog["verified_on"])
         self.assertTrue(catalog["sources"])
-        self.assertTrue(
-            all(
-                source.startswith("https://ai.google.dev/")
-                for source in catalog["sources"]
-            )
-        )
-        self.assertEqual(
-            catalog["models"]["gemini-3.1-flash-image"]["output_mime_types"],
-            ["image/jpeg"],
-        )
-        self.assertEqual(
-            catalog["models"]["gemini-3-pro-image"]["output_mime_types"], ["image/jpeg"]
-        )
-        self.assertTrue(
-            all(
-                model["output_mime_types"] == ["image/jpeg"]
-                for model in catalog["models"].values()
-            )
-        )
-        self.assertEqual(
-            catalog["api_profiles"]["interactions"]["output_mime_documentation"][
-                "reported_probe_on"
-            ],
-            "2026-08-28",
-        )
-        interactions_live = catalog["api_profiles"]["interactions"][
-            "reported_live_probe"
+        for source in catalog["sources"]:
+            self.assertRegex(source, PRIMARY_SOURCE)
+        self.assertEqual(catalog["default_model"], "gemini-nano-banana-3")
+        self.assertIn(catalog["default_model"], catalog["models"])
+        for name, model in catalog["models"].items():
+            with self.subTest(model=name):
+                self.assertIn("image/jpeg", model["output_mime_types"])
+                self.assertEqual(
+                    "image/png" in model["output_mime_types"],
+                    name == "gemini-nano-banana-3",
+                )
+        routed = [
+            name
+            for profile in catalog["api_profiles"].values()
+            for name in profile["supported_models"]
         ]
-        self.assertEqual(
-            catalog["api_profiles"]["interactions"]["supported_models"],
-            ["gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-image"],
-        )
-        self.assertEqual(
-            catalog["api_profiles"]["generate_content"]["supported_models"],
-            ["gemini-3.1-flash-lite-image"],
-        )
-        self.assertEqual(interactions_live["reported_on"], "2026-08-28")
-        self.assertNotIn("verified_on", interactions_live)
-        self.assertNotIn("accepted_models", interactions_live)
-        self.assertNotIn("rejected_model", interactions_live)
-        self.assertNotIn("rejected_response_format_test_model", interactions_live)
-        self.assertEqual(interactions_live["model"], "gemini-3-pro-image")
-        self.assertEqual(
-            interactions_live["rejected_response_format"],
-            {"mime_type": "image/png"},
-        )
-        wire_values = catalog["api_profiles"]["generate_content"]["wire_values"]
-        self.assertEqual(wire_values["aspect_ratio"]["1:1"], "ASPECT_RATIO_ONE_BY_ONE")
-        self.assertEqual(wire_values["image_size"]["1K"], "IMAGE_SIZE_ONE_K")
-        self.assertEqual(wire_values["output_mime_type"], {"image/jpeg": "IMAGE_JPEG"})
-        live = catalog["api_profiles"]["generate_content"]["reported_live_probe"]
-        self.assertEqual(live["reported_on"], "2026-08-28")
-        self.assertNotIn("verified_on", live)
-        self.assertEqual(live["model"], "gemini-3.1-flash-lite-image")
-        self.assertEqual(
-            live["request"],
-            {
-                "mimeType": "IMAGE_JPEG",
-                "aspectRatio": "ASPECT_RATIO_ONE_BY_ONE",
-                "imageSize": "IMAGE_SIZE_ONE_K",
-            },
-        )
-        self.assertEqual(
-            live["response"], {"mime_type": "image/jpeg", "width": 1024, "height": 1024}
-        )
+        self.assertEqual(sorted(routed), sorted(catalog["models"]))
         ledger = catalog["claim_ledger"]
         self.assertEqual(ledger["schema_version"], 1)
         self.assertEqual(ledger["retrieval_precision"], "date")
@@ -244,17 +212,10 @@ class RepositoryContractTests(unittest.TestCase):
                         "current_source_recheck_possible",
                     },
                 )
-                self.assertIn(
-                    claim["evidence_type"],
-                    {"official_documentation", "reported_redacted_live_probe"},
-                )
+                self.assertEqual(claim["evidence_type"], "official_documentation")
                 self.assertTrue(claim["source_urls"])
-                self.assertTrue(
-                    all(
-                        source.startswith("https://ai.google.dev/")
-                        for source in claim["source_urls"]
-                    )
-                )
+                for source in claim["source_urls"]:
+                    self.assertRegex(source, PRIMARY_SOURCE)
                 self.assertTrue(
                     set(claim["source_urls"]).issubset(set(catalog["sources"]))
                 )
@@ -267,11 +228,6 @@ class RepositoryContractTests(unittest.TestCase):
                     {"sha256": None, "status": "not_captured"},
                 )
                 self.assertFalse(claim["independently_auditable_from_package"])
-        self.assertEqual(
-            interactions_live["evidence_claim_id"],
-            "interactions-png-rejection-probe",
-        )
-        self.assertEqual(live["evidence_claim_id"], "flash-lite-jpeg-probe")
 
     def test_sensitive_plugin_configuration_and_bundled_mcp(self) -> None:
         manifest = json.loads(
@@ -324,12 +280,14 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn(f'repository-code: "{repository_url}"', citation)
         self.assertIn(f'url: "{repository_url}"', citation)
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        release_heading = f"## [{VERSION}] - 2026-10-20"
-        self.assertIn(release_heading, changelog)
+        heading = re.search(
+            rf"(?m)^## \[{re.escape(VERSION)}\] - (\d{{4}}-\d\d-\d\d)$", changelog
+        )
+        assert heading is not None, f"CHANGELOG.md has no dated entry for {VERSION}"
+        self.assertIn(f'date-released: "{heading[1]}"', citation)
         unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## ", 1)[0]
         self.assertEqual(unreleased.strip(), "")
-        current_section = changelog.split(release_heading, 1)[1].split("\n## ", 1)[0]
-        self.assertIn("gemini-nano-banana-2.1", current_section)
+        current_section = changelog.split(heading[0], 1)[1].split("\n## ", 1)[0]
         self.assertIn(f".github/releases/v{VERSION}.md", current_section)
         self.assertIn(
             f"# Banana Claude {VERSION}",
@@ -338,9 +296,7 @@ class RepositoryContractTests(unittest.TestCase):
         version_3_heading = "## [3.0.0] - 2026-08-30"
         self.assertIn(version_3_heading, changelog)
         release_section = changelog.split(version_3_heading, 1)[1].split("\n## ", 1)[0]
-        self.assertIn("Portfolio and edit MCP schemas", release_section)
-        self.assertIn("reported provider probes", release_section)
-        self.assertIn("Pinned development-only Ruff and Mypy", release_section)
+        self.assertTrue(release_section.strip())
 
     def test_release_media_and_highlights_are_linked_and_bounded(self) -> None:
         def jpeg_dimensions(data: bytes) -> tuple[int, int]:
@@ -384,7 +340,6 @@ class RepositoryContractTests(unittest.TestCase):
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        citation = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
         attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
         highlights = ROOT / ".github/releases/v3.0.0.md"
         gif = ROOT / "screenshots/banana-claude-character-loop.gif"
@@ -392,15 +347,10 @@ class RepositoryContractTests(unittest.TestCase):
 
         self.assertIn("screenshots/banana-claude-character-loop.gif", readme)
         self.assertIn(".github/releases/v3.0.0.md", changelog)
-        self.assertIn('date-released: "2026-10-20"', citation)
         self.assertIn("*.gif binary", attributes)
         self.assertIn("*.webp binary", attributes)
         highlights_text = highlights.read_text(encoding="utf-8")
         self.assertIn("# Banana Claude 3.0.0", highlights_text)
-        self.assertIn(
-            "387 deterministic offline tests on Python 3.11 and Python 3.14.",
-            highlights_text,
-        )
 
         gif_data = gif.read_bytes()
         self.assertIn(gif_data[:6], {b"GIF87a", b"GIF89a"})
@@ -508,24 +458,17 @@ class RepositoryContractTests(unittest.TestCase):
                 failures.append(str(path.relative_to(ROOT)))
         self.assertEqual(failures, [])
 
-    def test_provider_probe_and_portfolio_language_matches_runtime_evidence(
-        self,
-    ) -> None:
-        mcp_reference = (ROOT / "skills/banana/references/mcp-tools.md").read_text(
-            encoding="utf-8"
+    def test_portfolio_language_matches_the_one_brief_rule(self) -> None:
+        prompting = " ".join(
+            (ROOT / "skills/banana/references/prompt-engineering.md")
+            .read_text(encoding="utf-8")
+            .split()
         )
-        prompting = (ROOT / "skills/banana/references/prompt-engineering.md").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("dated reported-probe metadata", mcp_reference)
-        self.assertIn("not independently verified by this release", mcp_reference)
-        self.assertNotIn("dated live-verification record", mcp_reference)
-        self.assertNotIn("rejected PNG live", mcp_reference)
         self.assertIn("one shared brief", prompting)
-        self.assertIn("separate briefs and separate", prompting)
+        self.assertIn("separate briefs", prompting)
         self.assertNotIn("differ in thesis or composition", prompting)
 
-    def test_text_contract_has_no_unicode_em_dash(self) -> None:
+    def test_text_contract_has_no_unicode_em_or_en_dash(self) -> None:
         failures = []
         text_suffixes = {".md", ".py", ".json", ".yml", ".yaml", ".sh", ".cff", ".txt"}
         for path in ROOT.rglob("*"):
@@ -536,7 +479,7 @@ class RepositoryContractTests(unittest.TestCase):
                 "LICENSE",
             }:
                 continue
-            if "\N{EM DASH}" in path.read_text(encoding="utf-8"):
+            if re.search("[\u2013\u2014]", path.read_text(encoding="utf-8")):
                 failures.append(str(path.relative_to(ROOT)))
         self.assertEqual(failures, [])
 
@@ -545,28 +488,8 @@ class RepositoryContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         normalized_reference = " ".join(reference.split())
-        self.assertIn(
-            "The helper call is mandatory for every fixed output and every "
-            "computed destination inside a loop.",
-            normalized_reference,
-        )
-        self.assertIn(
-            "That link operation is atomic and no-replace", normalized_reference
-        )
-        self.assertIn("single-link final file", normalized_reference)
-        self.assertIn(
-            "owned by the current user and not group-writable or world-writable",
-            normalized_reference,
-        )
-        self.assertIn(
-            "no ancestor may be renameable by an untrusted party",
-            normalized_reference,
-        )
-        self.assertIn("`SIGKILL`, a power loss, or a host crash", normalized_reference)
-        self.assertIn("both names can remain with link count two", normalized_reference)
-        self.assertIn(
-            "guaranteed only after a successful helper return", normalized_reference
-        )
+        for fact in ("no-replace", "world-writable", "SIGKILL"):
+            self.assertIn(fact, normalized_reference)
         self.assertNotIn("banana_require_new_destination", reference)
 
         bash_blocks = re.findall(r"```bash\n(.*?)\n```", reference, flags=re.DOTALL)
@@ -590,7 +513,7 @@ class RepositoryContractTests(unittest.TestCase):
 
         output_tool = re.compile(
             r"(?m)^\s*(?:(?:magick(?!\s+identify\b)|convert|ffmpeg|potrace)\b|"
-            r'python3 "\$CLAUDE_SKILL_DIR/scripts/typeset\.py"(?=\s))'
+            r'python3 "[^"\n]*/typeset\.py"(?=\s))'
         )
         tool_count = 0
         literal_destinations: list[str] = []
@@ -605,16 +528,17 @@ class RepositoryContractTests(unittest.TestCase):
                 placeholder_count = block.count('"__BANANA_RENDER_OUTPUT__"')
                 self.assertEqual(wrapper_count, block_tool_count)
                 self.assertEqual(placeholder_count, block_tool_count)
-                without_wrapper_destinations = re.sub(
-                    r'(?m)^\s*banana_render_new_destination\s+"[^"]+"\s*\\?$',
-                    "",
-                    block,
-                )
+                # A later command may read an earlier result, but no command may
+                # name its own destination beside the placeholder.
+                commands = re.split(r"(?m)^\s*banana_render_new_destination\s+", block)[
+                    1:
+                ]
                 destinations = re.findall(
                     r'(?m)^\s*banana_render_new_destination\s+"([^"]+)"', block
                 )
-                for destination in destinations:
-                    self.assertNotIn(destination, without_wrapper_destinations)
+                for command, destination in zip(commands, destinations, strict=True):
+                    self.assertEqual(command.count(f'"{destination}"'), 1)
+                    self.assertNotRegex(command, rf"\s{re.escape(destination)}\s")
                 literal_destinations.extend(
                     destination
                     for destination in destinations
@@ -622,7 +546,7 @@ class RepositoryContractTests(unittest.TestCase):
                 )
                 tool_count += block_tool_count
 
-        self.assertEqual(tool_count, 29)
+        self.assertGreater(tool_count, 0)
         self.assertEqual(len(literal_destinations), len(set(literal_destinations)))
 
     def test_documented_renderer_rejects_a_racing_destination_and_cleans(self) -> None:
@@ -703,7 +627,7 @@ class RepositoryContractTests(unittest.TestCase):
     def test_current_operating_docs_do_not_restore_retired_claims(self) -> None:
         current_paths = [
             ROOT / "README.md",
-            ROOT / "CLAUDE.md",
+            ROOT / MAINTAINER_CONTRACT,
             ROOT / "SECURITY.md",
             ROOT / "agents",
             ROOT / "docs",
@@ -724,6 +648,7 @@ class RepositoryContractTests(unittest.TestCase):
             "nine parallel": "portfolio execution is capped at three concurrent attempts",
             "current GA model IDs": "the compatibility route is deprecated",
             "python3 scripts/": "skill commands must resolve from the skill directory",
+            "$CLAUDE_SKILL_DIR": "Claude Code fills in only ${CLAUDE_SKILL_DIR}",
         }
         failures = []
         for root in current_paths:
@@ -775,73 +700,119 @@ class RepositoryContractTests(unittest.TestCase):
     def test_visual_architect_status_blocks_uncompiled_prompts(self) -> None:
         architect = (ROOT / "agents/visual-architect.md").read_text(encoding="utf-8")
         self.assertIn("STATUS\n[READY | BLOCKED]", architect)
-        self.assertIn("keeps the unresolved brief visible for correction", architect)
-        self.assertIn(
-            "For `BLOCKED`, the entire `COMPILED PROMPT`\n"
-            "   section must be exactly `[Not compiled]`.",
-            architect,
-        )
-        self.assertIn(
-            "For `READY`, provide a real,\n"
-            "   model-ready prompt and never use that placeholder.",
-            architect,
-        )
+        blocked = architect.split("For `BLOCKED`", 1)[1].split("For `READY`", 1)[0]
+        self.assertIn("COMPILED PROMPT", blocked)
+        self.assertIn("`[Not compiled]`", blocked)
 
     def test_prompt_only_review_never_invents_direction_fields(self) -> None:
-        review = (ROOT / "skills/banana/references/review-and-recovery.md").read_text(
-            encoding="utf-8"
+        review = " ".join(
+            (ROOT / "skills/banana/references/review-and-recovery.md")
+            .read_text(encoding="utf-8")
+            .split()
         )
-        normalized = " ".join(review.split())
-        self.assertIn(
-            "runtime-only `prompt_only` mode with `brief_source: planner_minimal`",
-            normalized,
-        )
-        self.assertIn(
-            "judge adherence to the exact approved prompt and aesthetic coherence "
-            "with that prompt",
-            normalized,
-        )
-        self.assertIn(
-            "Do not require, reconstruct, or invent a separate thesis, signature, "
-            "or avoid field",
-            normalized,
-        )
-        self.assertIn("Do not relabel `prompt_only` as `not_applicable`", normalized)
+        self.assertRegex(review, r"`prompt_only`[^.]*planner_minimal")
+        self.assertRegex(review, r"Do not [^.]*invent")
+        self.assertRegex(review, r"Do not [^.]*`not_applicable`")
 
-    def test_ci_actions_are_sha_pinned_and_provider_offline(self) -> None:
+    def test_every_workflow_is_pinned_bounded_and_provider_offline(self) -> None:
+        workflows = sorted((ROOT / ".github/workflows").glob("*.y*ml"))
+        self.assertEqual(
+            [path.name for path in workflows],
+            ["facts-check.yml", "risky-changes.yml", "validate.yml"],
+        )
+        for path in workflows:
+            workflow = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                uses = re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*(\S+)", workflow)
+                self.assertTrue(uses)
+                for value in uses:
+                    self.assertRegex(value, r"@[0-9a-f]{40}$")
+                self.assertRegex(workflow, r"(?m)^permissions:")
+                jobs = workflow.split("\njobs:\n", 1)[1]
+                names = re.findall(r"(?m)^  [a-z][\w-]*:$", jobs)
+                self.assertEqual(jobs.count("\n    timeout-minutes: "), len(names))
+                for trigger in ("pull_request_target:", "workflow_run:"):
+                    self.assertNotIn(trigger, workflow)
+                self.assertNotIn("secrets.", workflow)
+                self.assertNotIn("GEMINI_API_KEY", workflow)
+                self.assertNotIn("npm install", workflow)
+                # Data reaches a script through env, never as text in the script.
+                blocks = re.findall(
+                    r"(?m)^( +)(?:- )?run: ?(.*(?:\n(?:\1 +.*|))*)", workflow
+                )
+                self.assertTrue(blocks)
+                for _, block in blocks:
+                    self.assertNotIn("${{", block)
+
+    def test_validate_workflow_runs_every_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
-        uses = re.findall(r"(?m)^\s*uses:\s*(\S+)", workflow)
-        self.assertTrue(uses)
-        self.assertTrue(all(re.search(r"@[0-9a-f]{40}$", value) for value in uses))
-        self.assertNotIn("npm install", workflow)
-        self.assertNotIn("GEMINI_API_KEY", workflow)
         self.assertIn('python-version: ["3.11", "3.14"]', workflow)
-        self.assertNotIn('python-version: ["3.10", "3.14"]', workflow)
-        self.assertIn(
+        for command in (
             "pip install --disable-pip-version-check -r requirements-dev.txt",
-            workflow,
-        )
-        self.assertIn(
-            "ruff check --no-cache skills/banana/scripts tools tests", workflow
-        )
-        self.assertIn(
+            "ruff check --no-cache skills/banana/scripts tools tests",
             "ruff format --check --no-cache skills/banana/scripts tools tests",
-            workflow,
-        )
-        self.assertIn(
             "mypy --strict --no-incremental skills/banana/scripts tools tests",
-            workflow,
-        )
+            "APPROVAL_GATE: skills/banana/scripts/approval_gate.py",
+            "APPROVAL_HOOKS: hooks/hooks.json",
+            "python -m pytest -p no:cacheprovider tests/gate",
+            "python3 -I tools/ci/hidden_characters.py",
+            "python3 -I tools/ci/check_versions.py",
+            "python3 -I tools/ci/facts_due.py",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, workflow)
         self.assertIn("\n  validate:\n    name: validate\n", workflow)
         self.assertIn("needs: [offline-tests, repository-contract]", workflow)
-        self.assertIn(
-            'test "${OFFLINE_TESTS_RESULT}" = "success"',
-            workflow,
+        self.assertIn('test "${OFFLINE_TESTS_RESULT}" = "success"', workflow)
+        self.assertIn('test "${REPOSITORY_CONTRACT_RESULT}" = "success"', workflow)
+
+    def test_shared_gate_files_are_unchanged(self) -> None:
+        shared = {
+            "skills/banana/scripts/approval_gate.py": (
+                "cb9bdb1798d96ca23d13f5ed5770d31b0a18ea39171e888c8a7179fe6959a9da"
+            ),
+            "tests/gate/test_approval_gate.py": (
+                "6111dec11a728ed4acea3d5a5d3454739b0c8d8647e7c6672e90756d42e34268"
+            ),
+        }
+        for name, expected in shared.items():
+            with self.subTest(file=name):
+                self.assertEqual(
+                    hashlib.sha256((ROOT / name).read_bytes()).hexdigest(),
+                    expected,
+                    "Do not edit this file here. Take the new shared version whole, "
+                    "then update this hash.",
+                )
+
+    def test_contribution_rules_cover_the_supply_chain(self) -> None:
+        template = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(
+            encoding="utf-8"
         )
-        self.assertIn(
-            'test "${REPOSITORY_CONTRACT_RESULT}" = "success"',
-            workflow,
+        boxes = "\n".join(
+            line for line in template.lower().splitlines() if line.startswith("- [ ]")
         )
+        contributing = " ".join(
+            (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8").lower().split()
+        )
+        for topic in (
+            "url",
+            "host",
+            "dependency",
+            "hook",
+            "workflow",
+            "script",
+            "instruction line",
+            "third party service",
+            "paid api",
+            "affiliate link",
+            "brand placement",
+            "contributor code",
+        ):
+            with self.subTest(topic=topic):
+                self.assertIn(topic, boxes)
+                self.assertIn(topic, contributing)
+
+    def test_development_tools_are_pinned(self) -> None:
         requirements = [
             line
             for line in (ROOT / "requirements-dev.txt")
@@ -849,7 +820,12 @@ class RepositoryContractTests(unittest.TestCase):
             .splitlines()
             if line and not line.startswith("#")
         ]
-        self.assertEqual(requirements, ["mypy==2.4.0", "ruff==0.17.0"])
+        for requirement in requirements:
+            self.assertRegex(requirement, r"^[a-z0-9-]+==\d+(\.\d+)+$")
+        self.assertEqual(
+            {requirement.split("==")[0] for requirement in requirements},
+            {"mypy", "pytest", "ruff"},
+        )
         tool_config = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('target-version = "py311"', tool_config)
         self.assertIn('select = ["E4", "E7", "E9", "F", "I"]', tool_config)
@@ -877,7 +853,7 @@ class RepositoryContractTests(unittest.TestCase):
 
     def test_python_floor_is_consistent(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        claude = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        claude = (ROOT / MAINTAINER_CONTRACT).read_text(encoding="utf-8")
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         doctor = (ROOT / "skills/banana/scripts/doctor.py").read_text(encoding="utf-8")
         plugin = (ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8")

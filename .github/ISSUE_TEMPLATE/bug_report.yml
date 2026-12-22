@@ -8,6 +8,8 @@ body:
       value: >-
         Thanks for reporting a bug. Never include API keys, key-bearing URLs,
         credential files, full environment dumps, or unredacted private media.
+        Contributor code is read here, never run, so please describe a fix in
+        words and do not attach scripts or archives.
   - type: textarea
     id: description
     attributes:
@@ -50,13 +52,13 @@ body:
     attributes:
       label: Gemini model
       description: Which model were you using?
-      placeholder: "gemini-3.1-flash-image"
+      placeholder: "gemini-nano-banana-3"
   - type: input
     id: versions
     attributes:
       label: Versions
       description: Banana Claude, Claude Code, operating system, and Python versions
-      placeholder: "Banana Claude 3.1.0, Claude Code 2.x, Linux, Python 3.14"
+      placeholder: "Banana Claude 4.0.0, Claude Code 2.x, Linux, Python 3.14"
   - type: textarea
     id: logs
     attributes:

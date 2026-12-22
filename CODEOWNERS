@@ -7,5 +7,10 @@
 /skills/banana/scripts/ @AgriciDaniel
 /.claude-plugin/ @AgriciDaniel
 /.mcp.json @AgriciDaniel
+/hooks/ @AgriciDaniel
+/.github/ @AgriciDaniel
+/.claude/ @AgriciDaniel
+/tools/ @AgriciDaniel
+/install.sh @AgriciDaniel
 /agents/ @AgriciDaniel
 /tests/ @AgriciDaniel
