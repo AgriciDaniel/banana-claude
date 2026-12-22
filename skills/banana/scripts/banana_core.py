@@ -1948,18 +1948,27 @@ def _safe_usage(
     return usage
 
 
-def _validated_provider_image_mime(value: Any) -> str:
-    if not isinstance(value, str) or not value:
-        raise BananaError(
-            "missing_output_mime",
-            "Provider image output omitted its MIME type.",
-        )
-    if value not in EXTENSION_BY_MIME:
-        raise BananaError(
-            "unsupported_output_type",
-            "Provider returned an unsupported image MIME type.",
-        )
-    return value
+def _readable_provider_image(block: dict[str, Any]) -> dict[str, str]:
+    """Return a paid picture with the type its bytes have, whatever was declared."""
+    data, declared = str(block["data"]), block.get("mime_type")
+    try:
+        head = base64.b64decode(data, validate=True)[:12]
+    except (binascii.Error, ValueError):
+        code, reason = "invalid_image_data", "Google returned corrupt image data."
+    else:
+        for mime_type in EXTENSION_BY_MIME:
+            if _matches_image_signature(head, mime_type):
+                return {"data": data, "mime_type": mime_type}
+        reason = "Google returned data that is not a PNG, JPEG, or WebP picture."
+        if not isinstance(declared, str) or not declared:
+            code = "missing_output_mime"
+        elif declared not in EXTENSION_BY_MIME:
+            code = "unsupported_output_type"
+        else:
+            code = "invalid_image_signature"
+    raise BananaError(
+        code, f"{reason} It could not be saved, and the attempt was probably billed."
+    )
 
 
 def _provider_error_code(error: Any) -> str | None:
@@ -2221,21 +2230,21 @@ def call_interactions(
 def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
     """Extract every image, text block, citation, and search suggestion."""
     status = response.get("status")
-    if status != "completed":
-        error_code = _provider_error_code(response.get("error"))
-        if error_code:
-            raise _provider_failure(error_code, fallback="interaction_not_completed")
-        reason = _safe_provider_enum(status, INTERACTION_FAILURE_STATUSES) or "UNKNOWN"
-        raise BananaError(
-            "interaction_not_completed", f"Interaction did not complete: {reason}"
-        )
-
     images: list[dict[str, str]] = []
+    unreadable: list[BananaError] = []
+    warnings: list[str] = []
     texts: list[str] = []
     citations: list[dict[str, Any]] = []
     search_suggestions: list[str] = []
 
-    for step in response.get("steps", []):
+    def add_image(block: dict[str, Any]) -> None:
+        try:
+            images.append(_readable_provider_image(block))
+        except BananaError as exc:
+            unreadable.append(exc)
+
+    steps = response.get("steps")
+    for step in steps if isinstance(steps, list) else []:
         if not isinstance(step, dict):
             continue
         if step.get("type") == "google_search_result":
@@ -2254,13 +2263,13 @@ def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
                         search_suggestions.append(nested_suggestion)
         if step.get("type") != "model_output":
             continue
-        for block in step.get("content", []):
+        content = step.get("content")
+        for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict):
                 continue
             block_type = block.get("type")
             if block_type == "image" and block.get("data"):
-                mime_type = _validated_provider_image_mime(block.get("mime_type"))
-                images.append({"data": str(block["data"]), "mime_type": mime_type})
+                add_image(block)
             elif block_type == "text" and block.get("text"):
                 texts.append(str(block["text"]))
                 if isinstance(block.get("annotations"), list):
@@ -2270,11 +2279,33 @@ def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
 
     convenience = response.get("output_image")
     if not images and isinstance(convenience, dict) and convenience.get("data"):
-        mime_type = _validated_provider_image_mime(convenience.get("mime_type"))
-        images.append({"data": str(convenience["data"]), "mime_type": mime_type})
+        add_image(convenience)
+    # A picture that arrived is paid for. Save it first and report the rest.
+    if status != "completed":
+        reason = _safe_provider_enum(status, INTERACTION_FAILURE_STATUSES) or "UNKNOWN"
+        if not images:
+            error_code = _provider_error_code(response.get("error"))
+            if error_code:
+                raise _provider_failure(
+                    error_code, fallback="interaction_not_completed"
+                )
+            raise BananaError(
+                "interaction_not_completed", f"Interaction did not complete: {reason}"
+            )
+        warnings.append(
+            f"Google ended this request with the status {reason}. The picture was "
+            "saved, but it may be unfinished."
+        )
     if not images:
+        if unreadable:
+            raise unreadable[0]
         raise BananaError(
             "no_image", "The completed interaction did not contain an image output."
+        )
+    if unreadable:
+        warnings.append(
+            f"{len(unreadable)} returned picture{'s' if len(unreadable) > 1 else ''} "
+            "could not be read or saved, and was probably billed."
         )
 
     return {
@@ -2282,6 +2313,8 @@ def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
         "model": _safe_provider_identifier(response.get("model")),
         "status": status,
         "images": images,
+        "unreadable_image_count": len(unreadable),
+        "warnings": warnings,
         "text": "\n".join(texts).strip(),
         "citations": citations,
         "search_suggestions": list(dict.fromkeys(search_suggestions)),
@@ -4354,12 +4387,7 @@ def save_interaction(
     """Publish an interaction through a held or locally acquired capability."""
     _validated_plan_prompt(plan, prompt)
     for image in extracted["images"]:
-        _, mime_type = decode_image(image)
-        if mime_type != plan["output_mime_type"]:
-            raise BananaError(
-                "output_type_mismatch",
-                "Provider image MIME type did not match the approved plan.",
-            )
+        decode_image(image)
     owned_capability: OutputPublicationCapability | None = None
     capability = publication_capability
     if capability is None:
@@ -4409,13 +4437,7 @@ def _save_interaction_with_capability(
     publications: list[tuple[Path, bytes]] = []
 
     for image in extracted["images"]:
-        raw, mime_type = decode_image(image)
-        if mime_type != plan["output_mime_type"]:
-            raise BananaError(
-                "output_type_mismatch",
-                "Provider image MIME type did not match the approved plan.",
-            )
-        decoded_images.append((raw, mime_type))
+        decoded_images.append(decode_image(image))
 
     catalog = load_catalog()
     for index, (raw, mime_type) in enumerate(decoded_images, start=1):
@@ -4702,7 +4724,18 @@ def _execute_validated_plan_with_capability(
         publication_capability_error = exc
     from cost_tracker import reconcile_generation_attempt, record_generation
 
-    provider_output_count = len(extracted["images"])
+    provider_output_count = (
+        len(extracted["images"]) + extracted["unreadable_image_count"]
+    )
+    warnings = list(extracted["warnings"])
+    planned_type = plan["output_mime_type"]
+    other_types = {image["mime_type"] for image in extracted["images"]} - {planned_type}
+    if other_types:
+        warnings.append(
+            f"The plan asked for {planned_type}, and Google returned "
+            f"{', '.join(sorted(other_types))}. The picture was saved with its real "
+            "type."
+        )
     estimated_image_output_usd = round(
         float(plan["image_output_rate_usd"]) * provider_output_count,
         4,
@@ -4855,6 +4888,8 @@ def _execute_validated_plan_with_capability(
         "cost_log_recorded": cost_log_recorded,
         "unlogged_billable_attempt": unlogged_billable_attempt,
     }
+    if warnings:
+        result["warnings"] = warnings
     if plan.get("store") is True and extracted.get("interaction_id") is not None:
         result["interaction_id"] = extracted["interaction_id"]
     if cost_log is not None:

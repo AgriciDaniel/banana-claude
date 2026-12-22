@@ -742,12 +742,73 @@ class ResponseTests(unittest.TestCase):
             decode_image({"data": PNG_1X1_B64})
         self.assertEqual(caught.exception.code, "missing_output_mime")
 
-    def test_missing_provider_image_mime_fails_closed(self) -> None:
-        interaction = completed_response()
-        del interaction["steps"][1]["content"][1]["mime_type"]
-        with self.assertRaises(BananaError) as caught:
-            extract_interaction(interaction)
-        self.assertEqual(caught.exception.code, "missing_output_mime")
+    def test_the_bytes_decide_the_type_of_a_returned_picture(self) -> None:
+        for declared in (None, "image/heic", "image/png"):
+            with self.subTest(declared=declared):
+                interaction = completed_response()
+                interaction["steps"][1]["content"][1]["mime_type"] = declared
+                extracted = extract_interaction(interaction)
+                self.assertEqual(extracted["images"][0]["mime_type"], "image/jpeg")
+
+    def test_an_unreadable_picture_is_named_as_lost(self) -> None:
+        unknown = base64.b64encode(b"some other format").decode("ascii")
+        cases = (
+            (None, unknown, "missing_output_mime"),
+            ("image/heic", unknown, "unsupported_output_type"),
+            ("image/png", unknown, "invalid_image_signature"),
+            ("image/png", "%%%", "invalid_image_data"),
+        )
+        for declared, data, code in cases:
+            with self.subTest(code=code):
+                interaction = completed_response()
+                interaction["steps"][1]["content"][1].update(
+                    mime_type=declared, data=data
+                )
+                with self.assertRaises(BananaError) as caught:
+                    extract_interaction(interaction)
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn("could not be saved", caught.exception.message)
+
+    def run_paid(self, response: dict[str, Any], **request: Any) -> dict[str, Any]:
+        with temporary_banana_home() as home:
+            result = execute_image(
+                operation="generate",
+                prompt="a mug",
+                destination=home / "output",
+                approve=lambda _plan: "0" * 24,
+                api_key="synthetic-key",
+                opener=lambda *_a, **_k: FakeResponse(response),
+                **request,
+            )
+            for artifact in result["artifacts"]:
+                self.assertTrue(Path(artifact["path"]).is_file())
+            return result
+
+    def test_a_paid_picture_of_another_type_is_saved_with_a_warning(self) -> None:
+        result = self.run_paid(completed_response(), mime_type="image/png")
+        artifact = result["artifacts"][0]
+        self.assertTrue(artifact["path"].endswith(".jpg"))
+        self.assertEqual(artifact["mime_type"], "image/jpeg")
+        self.assertIn("image/png", result["warnings"][0])
+        self.assertNotIn("warnings", self.run_paid(completed_response()))
+
+    def test_one_unreadable_picture_does_not_lose_the_other(self) -> None:
+        response = completed_response(count=2)
+        response["steps"][1]["content"][1]["data"] = "%%%"
+        with patch(
+            "cost_tracker.record_generation", wraps=cost_tracker.record_generation
+        ) as record:
+            result = self.run_paid(response)
+        self.assertEqual(len(result["artifacts"]), 1)
+        self.assertIn("1 returned picture could not be read", result["warnings"][0])
+        self.assertEqual(record.call_args.kwargs["count"], 2)
+
+    def test_an_unfinished_answer_with_a_picture_is_saved(self) -> None:
+        response = completed_response()
+        response["status"] = "incomplete"
+        result = self.run_paid(response)
+        self.assertEqual(len(result["artifacts"]), 1)
+        self.assertIn("INCOMPLETE", result["warnings"][0])
 
     def test_atomic_artifact_and_sidecar_are_private(self) -> None:
         plan = build_plan(
@@ -1910,16 +1971,15 @@ class ResponseTests(unittest.TestCase):
             )
             self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o755)
 
-    def test_output_type_mismatch_writes_nothing(self) -> None:
+    def test_output_of_another_type_gets_its_real_extension(self) -> None:
         plan = build_plan(operation="generate", prompt="jpeg", mime_type="image/jpeg")
         extracted = extract_interaction(completed_response(mime_type="image/png"))
         with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaises(BananaError) as caught:
-                save_interaction(
-                    extracted, plan=plan, prompt="jpeg", destination=directory
-                )
-            self.assertEqual(caught.exception.code, "output_type_mismatch")
-            self.assertEqual(list(Path(directory).iterdir()), [])
+            saved = save_interaction(
+                extracted, plan=plan, prompt="jpeg", destination=directory
+            )
+            self.assertEqual(Path(saved[0]["path"]).suffix, ".png")
+            self.assertEqual(Path(saved[0]["path"]).read_bytes(), PNG_1X1)
 
     def test_approval_comes_after_the_checks_and_before_the_network(self) -> None:
         events: list[str] = []

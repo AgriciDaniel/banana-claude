@@ -166,7 +166,7 @@ possible.
      way. Ask what to change.
 6. Check every returned picture against the brief with
    references/review-and-recovery.md, and tell the user what you checked, what
-   you did not, and the verdict.
+   you did not, and the verdict. Pass on every entry of `warnings` in the result.
 
 ### Continue a stored picture
 

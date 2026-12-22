@@ -358,13 +358,14 @@ class RequestTests(PaidGateTestCase):
         self.assertNotIn("interaction-private", text + json.dumps(request["params"]))
 
     def test_the_action_says_that_search_is_not_in_the_limit(self) -> None:
-        def action(**search: bool) -> str:
+        def action(*, web_search: bool = False, image_search: bool = False) -> str:
             plan = build_plan(
                 operation="generate",
                 prompt="A red mug",
                 destination=self.output,
                 visual_brief=visual_brief(reference=False),
-                **search,
+                web_search=web_search,
+                image_search=image_search,
             )
             made = approval_gate.make_plan(**paid_gate.gate_request(plan))
             return str(made["summary"]).partition(" Target:")[0]

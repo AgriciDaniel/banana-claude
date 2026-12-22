@@ -67,6 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl-C in `portfolio.py` stops the calls that were not sent yet, saves what was
   already sent, and lists finished, failed, and unsent items. Before, the whole
   set was sent and paid.
+- A picture that arrived is always saved when it can be read, with the extension of
+  its real type and a warning. Before, a paid picture was thrown away when its type
+  differed from the plan, when a second picture was unreadable, or when Google
+  called the request incomplete.
 - A missing option is named in the error message. Its value is never shown.
 
 ### Maintenance
