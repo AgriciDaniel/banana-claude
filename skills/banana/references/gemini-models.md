@@ -187,8 +187,8 @@ edit. How long Google keeps stored requests is in `cost-tracking.md`.
 
 ## Limits
 
-- One approval allows one attempt. After a 429, a server error, a lost connection,
-  or a timeout, make a new plan and ask again.
+- One approval covers one plan, once, with one attempt for each picture. After a
+  429, a server error, a lost connection, or a timeout, make a new plan and ask again.
 - A lost connection or a timeout may still have been billed. Check the project's
   spending in AI Studio before a new attempt.
 - An answer can contain more or fewer pictures than planned.

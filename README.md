@@ -61,7 +61,7 @@ claude plugin update banana-claude@banana-claude-marketplace
 1. **Ask:** describe the outcome in normal language.
 2. **Plan:** Banana Claude builds the visual brief and chooses a route.
 3. **Review:** inspect the prompt, references, privacy settings, and estimate.
-4. **Approve:** your yes in Claude Code's prompt pays for one provider attempt.
+4. **Approve:** your yes in Claude Code's prompt covers this one plan, once.
 5. **Create:** the image and a privacy-conscious metadata sidecar are saved.
 6. **Check:** review the actual pixels, then fix, regenerate, or ship.
 
@@ -93,7 +93,7 @@ capabilities and pricing.
 |---|---|
 | No paid call without your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) refuses in code. A yes that the model writes itself does not count |
 | No Banana data is deleted or replaced without your yes | The same gate. Only the installer moves its own old copy aside without asking |
-| One yes, one attempt | An approval fits one exact plan, once, for 15 minutes. There are no automatic retries |
+| One yes, one plan | One picture, or the set that the plan lists. It works once, within 15 minutes, without automatic retries |
 | No key in a command, URL, or log | Claude Code stores it and passes it to the plugin. [Limits](SECURITY.md) |
 | Costs are recorded | A private ledger on your machine, without your prompts |
 

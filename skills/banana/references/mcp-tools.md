@@ -136,7 +136,7 @@ Each call can cost money and sends the prompt and the pictures to Google.
 
 ## What comes back
 
-* One attempt per approval, with no automatic retry.
+* One attempt for each picture in the approved plan, with no automatic retry.
 * All pictures of the answer are saved, each with a private sidecar file. Check
   every one. The number can differ from the plan.
 * `transport_ok: true` with `visual_review_status: needs_review`, plus paths,

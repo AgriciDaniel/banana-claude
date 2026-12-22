@@ -324,6 +324,30 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn(f"[{VERSION}]: https://github.com/", changelog)
         self.assertIn(f"compare/v{VERSION}...HEAD", changelog)
 
+    def test_docs_say_that_one_yes_covers_one_plan(self) -> None:
+        # A portfolio is one plan with up to nine paid calls.
+        for name in (
+            "README.md",
+            ".github/releases/v4.0.0.md",
+            "skills/banana/SKILL.md",
+            "skills/banana/references/mcp-tools.md",
+            "skills/banana/references/gemini-models.md",
+        ):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for wrong in (
+                "One yes pays for one attempt",
+                "One yes, one attempt",
+                "pays for one provider attempt",
+                "before each paid call",
+                "One attempt per approval",
+                "One approval allows one attempt",
+                "needs its own approval",
+            ):
+                self.assertNotIn(wrong, text, name)
+        for name in ("README.md", ".github/releases/v4.0.0.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            self.assertIn("the set that the plan lists", text, name)
+
     def test_docs_say_who_can_read_the_stored_key(self) -> None:
         for name in ("SECURITY.md", "docs/why-an-mcp-server.md"):
             text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
