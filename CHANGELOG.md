@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--execute` and `--confirm` are removed from every script. Plan first, let a
   person approve the plan, then run it with `approval_gate.py run <id>`. The old
   flags stop with an error that names the new way.
-- The three paid tools refuse in the server without a person's approval. A yes
-  from the model, an allow rule, bypass mode, or `claude -p` is not enough.
+- The three paid tools refuse in the server without an approval of exactly this
+  plan. A yes in the chat or an allow rule for the tool is not enough. This stops a
+  mistaken agent, not one that is told to get past it: see
+  [Security](SECURITY.md#approvals).
 - `cost_tracker.py reset`, `presets.py delete`, replacing a preset or a typeset
   file, both 1.4.1 migrations, and the legacy cleanup need the same approval.
 - `batch.py --provider-batch` and `cost_tracker.py estimate --batch` are removed.
@@ -33,11 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nano Banana 3 (`gemini-nano-banana-3`) as the default: 1K to 8K, and PNG with a
   transparent background. A 1K picture costs the same as on Nano Banana 2.1.
 - A cost ceiling beside the usual price in every plan, and a note on what it
-  leaves out. With Google Search on, the first line of the prompt says that Search
-  is not in the limit.
+  leaves out. With Google Search on, the prompt says that Search is not in the
+  limit.
 - Claude Code's permission prompt now shows the action, price, and target of a
   paid call, and the name, size, and folder of every picture that is sent. A file
   outside the working folder is marked.
+- A hook that keeps Claude Code's file tools out of the approval folder.
 - The server answers MCP 2026-07-28 and still serves older clients.
 - `cost_tracker.py reset` saves a backup first.
 - Eval cases for `claude plugin eval` in `evals/`.
@@ -54,7 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   512 MiB, because an 8K PNG can pass the old limit of 128 MiB.
 - Every provider fact was checked again on 2026-12-22 against Google's pages.
 - The server and the scripts start with `python3 -I`, so Python ignores
-  `PYTHONPATH` and the user site folder there.
+  `PYTHONPATH` and the user site folder there. An approved run keeps that.
 - The plan is shown with four lines first: picture, model and price, what goes to
   Google, and where it is saved.
 - Doctor reports a check that it could not run as "not checked".

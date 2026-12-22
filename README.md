@@ -91,8 +91,8 @@ capabilities and pricing.
 
 | Promise | How it is kept |
 |---|---|
-| No paid call without your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) refuses in code. A yes that the model writes itself does not count |
-| No Banana data is deleted or replaced without your yes | The same gate. Only the installer moves its own old copy aside without asking |
+| A paid call asks for your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) checks it in code. A yes in the chat is not enough |
+| Deleting or replacing Banana data asks too | The same gate. Only the installer moves its old copy without asking |
 | One yes, one plan | One picture, or the set that the plan lists. It works once, within 15 minutes, without automatic retries |
 | No key in a command, URL, or log | Claude Code stores it and passes it to the plugin. [Limits](SECURITY.md) |
 | Costs are recorded | A private ledger on your machine, without your prompts |
@@ -100,16 +100,18 @@ capabilities and pricing.
 The plugin installs disabled, because making pictures costs money.
 
 In bypass mode, with `claude -p`, or with an older Claude Code there is no
-prompt, so the paid call is refused. You then get a command that you can run in
-your own terminal window to approve that one plan. Do not put `python3` or
-`bash` in general on your allow list.
+prompt: the call is refused until you approve it in your own terminal window.
+
+This stops a mistaken agent, not one that is told to get past it. Read the prompt
+before you say yes, and keep `python3`, `bash`, and `script` off your allow list.
+[Details](SECURITY.md#approvals).
 
 ## What it runs and where it connects
 
 | Part | What it is |
 |---|---|
 | Local server `banana` | Python, standard library only, started by Claude Code. [Why there is a server](docs/why-an-mcp-server.md) |
-| Hooks | Six entries before Bash and before the three paid tools. They read only commands and calls that belong to an approval |
+| Hooks | Twelve entries. They read approval commands, the paid tools, and the path of each file write |
 | Host | `generativelanguage.googleapis.com`, after your approval |
 | Key | One Gemini API key of a Google project with billing |
 | Cost | Google bills you per picture and for thinking and Search. This plugin adds nothing |

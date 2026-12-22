@@ -981,6 +981,27 @@ class RepositoryContractTests(unittest.TestCase):
                     "then update this hash.",
                 )
 
+    def test_the_texts_state_the_limit_of_the_approval_step(self) -> None:
+        def flat(name: str) -> str:
+            return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+        for name in ("SECURITY.md", "README.md", ".github/releases/v4.0.0.md"):
+            with self.subTest(file=name):
+                self.assertIn("stops a mistaken agent", flat(name))
+                self.assertIn("told to get past it", flat(name))
+        for way in ("start the approval hook itself", "read the approval key in"):
+            self.assertIn(way, flat("SECURITY.md"))
+        self.assertIn("open a terminal of its own", flat("SECURITY.md"))
+        # Promises that no code on the same computer can keep.
+        for name, promise in (
+            (".github/releases/v4.0.0.md", "only you can"),
+            ("README.md", "does not count"),
+            ("CHANGELOG.md", "bypass mode, or `claude -p` is not enough"),
+            ("SECURITY.md", "do not pay or delete Banana data without your yes"),
+        ):
+            with self.subTest(file=name, promise=promise):
+                self.assertNotIn(promise, flat(name))
+
     def test_contribution_rules_cover_the_supply_chain(self) -> None:
         template = (ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(
             encoding="utf-8"

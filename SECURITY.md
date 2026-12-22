@@ -90,14 +90,24 @@ uncertainty.
 
 ## Approvals
 
-Paid calls, and commands that delete or replace your data, run only after a
-person approved exactly that action. The code checks this. It does not rely on
-what the model was told.
+Before a paid call, and before a command deletes or replaces your data, the code
+asks for a person's approval of exactly that action. It does not rely on what the
+model was told.
+
+The approval step stops a mistaken agent. It does not stop an agent that is told
+to get past it. Every program that runs with your user rights, and so every
+command an agent may run without asking you, could start the approval hook
+itself, read the approval key in `~/.local/state/skill-approvals`, or open a
+terminal of its own and approve there. This matters in bypass mode, in auto
+mode, and when you have allowed `python3`, `bash`, `script` or reading files in
+that folder in general. So do not put those on your allow list, read the prompt
+before you say yes, and use bypass mode only where a paid, public or deleting
+action could do no harm.
 
 | Promise | Enforced in | Tested in |
 |---|---|---|
-| No paid call without a person's approval | `approval_gate.py` (`authorize`), called by `mcp_server.py`, `generate.py`, `edit.py`, `portfolio.py` through `paid_gate.py` | `tests/test_paid_gate.py`, `tests/gate/` |
-| No deletion or replacement of your data without approval | the same gate in `cost_tracker.py`, `presets.py`, `typeset.py`, `legacy_cleanup.py` | their test files |
+| A paid call needs an approval of exactly this plan | `approval_gate.py` (`authorize`), called by `mcp_server.py`, `generate.py`, `edit.py`, `portfolio.py` through `paid_gate.py` | `tests/test_paid_gate.py`, `tests/gate/` |
+| So does deleting or replacing your data | the same gate in `cost_tracker.py`, `presets.py`, `typeset.py`, `legacy_cleanup.py` | their test files |
 | The person sees action, price, and target first | `hooks/hooks.json`, `approval_mcp.py`, `approval_gate.py hook` | `tests/test_paid_gate.py`, `tests/gate/` |
 | One approval, one use, 15 minutes, no changed field | `approval_gate.py` | `tests/gate/` |
 | The key never appears in a command, URL, file, or message | `banana_core.py`, `plugin.json` (`sensitive`) | `tests/test_interactions_client.py`, `tests/test_cli_and_mcp.py` |
@@ -107,22 +117,28 @@ How it works:
 * A plan is stored with its exact values. In default and auto mode, Claude Code's
   permission prompt shows the plan. A yes adds a one-time ticket, and the server
   or script uses it up before it contacts Google.
-* In bypass mode, with `claude -p`, and without hooks there is no prompt, so the
-  action is refused. You can approve the plan yourself with the printed
+* In bypass mode, with `claude -p`, and without hooks there is no prompt, and the
+  hook gives no approval. You can approve the plan yourself with the printed
   `approval_gate.py approve <id>`. Use your own terminal window for that, not
   `!` inside a session.
 * Plans, tickets, and the key that signs them are in
-  `~/.local/state/skill-approvals`, readable only by you. Other plugins with the
+  `~/.local/state/skill-approvals`, readable only by you. If that folder or the key
+  is open to others, the gate refuses and says what to delete. Other plugins with the
   same gate use the same folder. A plan expires after 15 minutes. Its file holds
   the prompt and, for scripts, the command line, and is deleted after two days by
   the next plan.
 * The three paid tools also carry `anthropic/requiresUserInteraction`, so Claude
   Code asks even when an allow rule covers them. That is a second layer.
 
+* The hook looks at shell commands that name the gate, at the three paid tools, and
+  at the path of each file write, to keep writes out of the approval folder.
+* The server and every documented command start with `python3 -I`, and an approved
+  run keeps that. If you start a script without `-I`, Python also loads code from
+  `PYTHONPATH` and your user site folder, in the plan and in the approved run.
+
 What it does not cover:
 
-* A process that runs as you can do what you can do. Do not put `python3` or
-  `bash` in general on an allow list, and do not use bypass mode for paid work.
+* An agent that is told to get past it, as said above.
 * The approval covers the shown request. It says nothing about whether the
   picture will be good or what Google's final bill will be.
 * Do not post a plan ID or ticket in an issue or log.
@@ -140,9 +156,10 @@ They could still read other files that Claude Code lets them read, or give a
 false report.
 
 The main session is different. It reads the same material and has whatever tools
-you gave it. Banana's own commands do not pay or delete Banana data without your
-yes. A hijacked session with Bash could still reach:
+you gave it. The approval step is no wall against it. A hijacked session with Bash
+could reach:
 
+* **The approval itself**, in the three ways named under [Approvals](#approvals).
 * **The Gemini key.** In a standalone install it is in the shell environment. The
   plugin keeps it out of there, so it does not leak by accident. But Claude Code
   has to store it: in the macOS Keychain, and on Linux and other systems without a
