@@ -26,11 +26,9 @@ output destination, and nominal estimate before any paid request.
 
 Requirements: Claude Code 2.1.295 or newer, Python 3.11 or newer with `python3`
 on `PATH`, and a Gemini API key for a billing-enabled Google AI project.
-Image generation and editing run on Linux and macOS. Native Windows is not yet
-supported because output publication needs an atomic no-replace rename that the
-client does not implement there; planning fails with
-`output_exclusive_rename_unavailable` before any provider call. Use WSL on
-Windows.
+Image generation and editing run on Linux and macOS. Native Windows is not
+supported yet: a plan stops with `output_exclusive_rename_unavailable` before any
+provider call. Use WSL there.
 
 ```text
 /plugin marketplace add AgriciDaniel/banana-claude
@@ -94,7 +92,7 @@ capabilities and pricing.
 | Promise | How it is kept |
 |---|---|
 | No paid call without your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) refuses in code. A yes that the model writes itself does not count |
-| Nothing of yours is deleted or replaced without your yes | The same gate stands before each such command |
+| No Banana data is deleted or replaced without your yes | The same gate. Only the installer moves its own old copy aside without asking |
 | One yes, one attempt | An approval fits one exact plan, once, for 15 minutes. There are no automatic retries |
 | No key in a command, URL, or log | Claude Code stores it and passes it to the plugin. [Limits](SECURITY.md) |
 | Costs are recorded | A private ledger on your machine, without your prompts |
@@ -125,7 +123,7 @@ Checked for version 4.0.0 on 2026-12-22:
 |---|---|
 | Linux (Fedora 45), Python 3.11 and 3.15, Claude Code 2.1.355 | Full offline suite, and the approval prompt in real sessions with a fake provider |
 | macOS | Untested. A CI job for it is new and has not run yet |
-| Windows | WSL untested for this version. Native Windows cannot make pictures |
+| Windows | WSL untested for this version. Native Windows is not supported |
 | Real Gemini calls | None with this version. The new routes follow Google's documentation |
 
 Gemini output is probabilistic. Banana Claude cannot guarantee consistency,

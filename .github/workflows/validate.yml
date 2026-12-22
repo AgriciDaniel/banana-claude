@@ -141,8 +141,9 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: python3 -m unittest discover -s tests -v
 
-  # Native Windows can plan, but it cannot generate. Only modules without POSIX
-  # file calls run here. Left out, with the reason:
+  # Native Windows is not supported: a plan stops before any provider call. Only
+  # the model and plan rules and the CI tools run here, because they need no POSIX
+  # file calls. Left out, with the reason:
   #   test_interactions_client, test_paid_gate, test_cli_and_mcp: they publish
   #     output, which needs O_DIRECTORY and dir_fd. Windows is refused there.
   #   test_cost_and_presets, test_cost_migration, test_preset_migration,
@@ -152,7 +153,7 @@ jobs:
   #   test_repo_contracts: runs a Bash recipe and checks the executable bit.
   #   tests/gate: shared file, not tested on Windows by its owner.
   windows:
-    name: Windows, planning only, not required yet
+    name: Windows, plan rules only, not required yet
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

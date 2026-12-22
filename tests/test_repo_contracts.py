@@ -299,6 +299,31 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertIn("only for a reason: `minimal`", skill)
         self.assertIn("ownership marker", skill)
 
+    def test_release_papers_name_every_change_a_user_meets(self) -> None:
+        def text(name: str) -> str:
+            return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+        notes = text(".github/releases/v4.0.0.md")
+        for part in (
+            "presets.py create --force",
+            "typeset.py --force",
+            "estimate --batch",
+            "Standalone installs show no prompt",
+            "continued on Nano Banana 3 unless you name",
+            "`source` and `untrusted`",
+            "`batch.py` and `doctor.py --json`",
+        ):
+            self.assertIn(part, notes)
+        # One statement about native Windows, everywhere.
+        for name in ("README.md", ".github/releases/v4.0.0.md"):
+            self.assertIn("output_exclusive_rename_unavailable", text(name), name)
+        for name in (".github/releases/v4.0.0.md", ".github/workflows/validate.yml"):
+            self.assertNotIn("Windows can plan", text(name), name)
+            self.assertNotIn("Planning is untested", text(name), name)
+        changelog = text("CHANGELOG.md")
+        self.assertIn(f"[{VERSION}]: https://github.com/", changelog)
+        self.assertIn(f"compare/v{VERSION}...HEAD", changelog)
+
     def test_docs_say_who_can_read_the_stored_key(self) -> None:
         for name in ("SECURITY.md", "docs/why-an-mcp-server.md"):
             text = " ".join((ROOT / name).read_text(encoding="utf-8").split())

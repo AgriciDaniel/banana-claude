@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They showed a price for a job that this plugin never sends.
 - The JSON of the planning scripts has the plan under `plan` and its ID as
   `approval.plan_id`. `approval_expires_at` and `approval_scope` are gone.
+  `presets.py show` adds `source` and `untrusted`, and the JSON of `batch.py` and
+  `doctor.py --json` changed.
 - Plans last 15 minutes instead of 30. Plans made with 3.x have to be made again.
 
 ### Added
@@ -620,4 +622,5 @@ Thanks to @NewGothic for the careful Windows report and patch (#34, #35), and to
 [2.1.0]: https://github.com/AgriciDaniel/banana-claude/releases/tag/v2.1.0
 [3.0.0]: https://github.com/AgriciDaniel/banana-claude/compare/v1.4.1...v3.0.0
 [3.1.0]: https://github.com/AgriciDaniel/banana-claude/compare/v3.0.0...v3.1.0
-[Unreleased]: https://github.com/AgriciDaniel/banana-claude/compare/v3.1.0...HEAD
+[4.0.0]: https://github.com/AgriciDaniel/banana-claude/compare/v3.1.0...v4.0.0
+[Unreleased]: https://github.com/AgriciDaniel/banana-claude/compare/v4.0.0...HEAD
