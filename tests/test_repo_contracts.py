@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import re
+import shlex
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from datetime import date
+from importlib import import_module
 from pathlib import Path
 
 from tests._support import ROOT
@@ -266,6 +270,25 @@ class RepositoryContractTests(unittest.TestCase):
             ):
                 self.assertIn(part, text, name)
             self.assertNotIn("The data formats did not change", text, name)
+
+    def test_every_command_in_the_skill_parses(self) -> None:
+        skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
+        commands = re.findall(
+            r'^ {4}python3 "\$\{CLAUDE_SKILL_DIR\}/scripts/(\w+)\.py"(.*)$', skill, re.M
+        )
+        self.assertGreater(len(commands), 6)
+        for name, arguments in commands:
+            with self.subTest(script=name), redirect_stderr(io.StringIO()) as error:
+                try:
+                    import_module(name).build_parser().parse_args(
+                        shlex.split(arguments)
+                    )
+                except SystemExit:
+                    self.fail(error.getvalue())
+        for level in re.findall(r"only for a reason: `(\w+)`.*?`(\w+)`", skill, re.S):
+            self.assertLessEqual(set(level), {"minimal", "medium", "high"})
+        self.assertIn("only for a reason: `minimal`", skill)
+        self.assertIn("ownership marker", skill)
 
     def test_docs_say_who_can_read_the_stored_key(self) -> None:
         for name in ("SECURITY.md", "docs/why-an-mcp-server.md"):

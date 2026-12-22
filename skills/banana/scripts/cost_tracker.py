@@ -1006,8 +1006,15 @@ def load_ledger(
         )
         ledger, raw_interaction_ids_normalized = _normalize_raw_interaction_ids(parsed)
         if not _ledger_schema_is_valid(ledger):
+            hint = (
+                " It has no schema version, as in Banana 1.4.1. Look at it with: "
+                "cost_tracker.py migrate-v1 --dry-run"
+                if isinstance(ledger, dict) and "schema_version" not in ledger
+                else ""
+            )
             raise BananaError(
-                "corrupt_cost_ledger", f"Cost ledger has an invalid schema at {path}."
+                "corrupt_cost_ledger",
+                f"Cost ledger has an invalid schema at {path}.{hint}",
             )
         normalized = cast(dict[str, Any], ledger)
         if raw_interaction_ids_normalized and rewrite_raw_interaction_ids:

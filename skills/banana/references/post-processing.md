@@ -38,7 +38,8 @@ Do not install system packages without the user's approval. If ImageMagick is
 absent, report the missing optional dependency and provide the relevant package
 manager command instead of running it automatically.
 
-Load this fail-closed renderer before any output-producing example. The external
+Put this fail-closed renderer in the same Bash call as each output-producing
+example. It is a shell function, so it is gone in the next call. The external
 tool receives only a path inside a unique mode-0700 directory beside the final
 destination. After the tool exits successfully, the helper accepts exactly one
 nonempty, regular, single-link file and publishes it with `os.link()`. That link

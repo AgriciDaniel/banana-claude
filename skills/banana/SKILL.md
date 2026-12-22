@@ -127,8 +127,8 @@ the picture, start again from the original.
 
 The exact IDs are in `banana_models` and references/gemini-models.md. Explore at
 1K. Go higher only when delivery needs it. Thinking is billed too, so pass
-`thinking_level` (`--thinking` in the scripts) only for a reason: low for fast
-drafts, high for dense scenes. The planner refuses what a model cannot do.
+`thinking_level` (`--thinking` in the scripts) only for a reason: `minimal` for
+fast drafts, `high` for dense scenes. The planner refuses what a model cannot do.
 
 A transparent background is a parameter: `background: "transparent"` with PNG
 output, on the default model. Use a green screen only where that is not
@@ -243,7 +243,7 @@ picture. Without agents, do the same steps yourself and call it `lead_review`.
 
     python3 "${CLAUDE_SKILL_DIR}/scripts/generate.py" --prompt "..."
     python3 "${CLAUDE_SKILL_DIR}/scripts/edit.py" --image /path/input.png --reference-name "front product photo" --reference-role object --reference-purpose "preserve geometry" --brief-file /path/brief.json --prompt "..."
-    python3 "${CLAUDE_SKILL_DIR}/scripts/portfolio.py" --prompt "..." --brief-file /path/brief.json
+    python3 "${CLAUDE_SKILL_DIR}/scripts/portfolio.py" --prompt "..." --model gemini-nano-banana-3 --model gemini-3-pro-image --brief-file /path/brief.json
     python3 "${CLAUDE_SKILL_DIR}/scripts/typeset.py" --image /path/input.png --layers-file /path/layers.json
     python3 "${CLAUDE_SKILL_DIR}/scripts/batch.py" --csv /path/plan.csv
     python3 "${CLAUDE_SKILL_DIR}/scripts/presets.py" list
@@ -258,4 +258,7 @@ data ask in the same way.
 When doctor finds an install from before version 3, run
 `legacy_cleanup.py scan --json` and follow the upgrade part of docs/guide.md in
 the repository. An old setup may have stored a key in plain text, which the
-user must replace in Google AI Studio.
+user must replace in Google AI Studio. When doctor names an old copy that is
+still loaded as a skill, give the user its `--move-old-copies` command for their
+own terminal window. Never write or change an installer ownership marker
+(`.banana-claude-install.json`), and never adopt a folder that has none.

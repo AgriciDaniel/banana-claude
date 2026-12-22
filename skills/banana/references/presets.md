@@ -105,9 +105,6 @@ SCRIPTS stands for the scripts folder named in SKILL.md. Use its full path.
       --freedom "surface texture" \
       --reference '{"path":"/approved/logo-primary.png","role":"object","purpose":"approved logo geometry","subject_id":"primary-logo"}'
 
-    python3 "SCRIPTS/presets.py" create quiet-precision --force \
-      --visual-thesis "Updated approved direction"
-
     python3 "SCRIPTS/presets.py" delete quiet-precision
 
 Each --reference value is one JSON object and can be repeated. `show` adds the
@@ -122,7 +119,9 @@ refused, stop and give the person the `approve` command from the plan for their
 own terminal window. A plan runs once, within 15 minutes. If the preset changed
 after the plan was made, the plan is refused and you need a new one.
 
-create --force keeps no backup of the old preset. Without --force, create never
+create --force replaces the whole preset and keeps no backup. It does not change a
+single field: every field you leave out becomes empty. Read the old preset with
+`show` first and pass every field you want to keep. Without --force, create never
 replaces one. Delete is a recoverable removal, not byte erasure: the exact
 preset inode moves by atomic no-replace rename to a unique private
 `$BANANA_HOME/backups/deleted-presets` path. The command reports that path and

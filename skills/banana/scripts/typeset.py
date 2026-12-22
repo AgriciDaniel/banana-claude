@@ -499,6 +499,12 @@ def _write_output(
     """Write the SVG. Replacing an existing file needs a person's approval."""
     current = _existing_output(output) if force else None
     if current is not None:
+        if not os.access(output.parent, os.W_OK | os.X_OK):
+            raise BananaError(
+                "output_not_writable",
+                f"The output folder cannot be written: {output.parent}. "
+                "Nothing was replaced, and no approval was asked for.",
+            )
         approval_gate.gate_or_exit(
             plan_id,
             app="banana-claude",

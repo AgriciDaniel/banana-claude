@@ -235,6 +235,42 @@ class ApprovalTests(unittest.TestCase):
         )
         self.assertEqual(made.returncode, 0, made.stderr)
 
+    @unittest.skipIf(os.name == "nt" or os.getuid() == 0, "needs POSIX modes")
+    def test_typeset_checks_the_folder_before_it_asks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / "locked"
+            folder.mkdir()
+            image, output = Path(directory) / "a.png", folder / "a.svg"
+            image.write_bytes(PNG_1X1)
+            output.write_text("old", encoding="utf-8")
+            folder.chmod(0o500)
+            try:
+                result = run_python(
+                    "typeset.py", "--image", str(image), "--text", "A", "--x", "0",
+                    "--y", "0", "--output", str(output), "--font-size", "1", "--force",
+                )  # fmt: skip
+            finally:
+                folder.chmod(0o700)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("output_not_writable", result.stderr)
+
+    def test_state_from_1_4_1_names_the_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / "state"
+            (home / "presets").mkdir(mode=0o700, parents=True)
+            home.chmod(0o700)
+            for path, value in (
+                (home / "costs.json", LEGACY_LEDGER),
+                (home / "presets" / "studio.json", LEGACY_PRESET),
+            ):
+                path.write_text(json.dumps(value), encoding="utf-8")
+                path.chmod(0o600)
+            env = {"BANANA_HOME": str(home)}
+            ledger = run_python("cost_tracker.py", "summary", env=env)
+            self.assertIn("cost_tracker.py migrate-v1 --dry-run", ledger.stderr)
+            preset = run_python("presets.py", "show", "studio", env=env)
+            self.assertIn("presets.py migrate-v1 NAME --dry-run", preset.stderr)
+
     def test_typeset_replace(self) -> None:
         image = self.root / "source.png"
         image.write_bytes(PNG_1X1)

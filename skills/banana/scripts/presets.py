@@ -713,7 +713,13 @@ def validate_preset(value: Any) -> dict[str, Any]:
         or type(value.get("schema_version")) is not int
         or value.get("schema_version") != 2
     ):
-        raise BananaError("invalid_preset", "Preset must use schema_version 2.")
+        hint = (
+            " It has none, as in Banana 1.4.1. Look at it with: "
+            "presets.py migrate-v1 NAME --dry-run"
+            if isinstance(value, dict) and "schema_version" not in value
+            else ""
+        )
+        raise BananaError("invalid_preset", f"Preset must use schema_version 2.{hint}")
     unknown = sorted(str(key) for key in set(value) - PRESET_KEYS)
     if unknown:
         raise BananaError(
