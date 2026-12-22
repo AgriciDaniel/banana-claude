@@ -422,7 +422,7 @@ class RequestTests(PaidGateTestCase):
             (found,) = [d for d in request["details"] if d.startswith("sends")]
             # Whole, so the quotes of this plugin and of the gate go together.
             self.assertIn(found[:200], summary)
-            return found
+            return str(found)
 
         inside = line(self.home)
         for part in (
