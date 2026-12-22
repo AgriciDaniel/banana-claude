@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -153,6 +153,7 @@ def run_python(
     *arguments: str,
     env: dict[str, str] | None = None,
     approved: bool = False,
+    python_flags: Iterable[str] = (),
 ) -> subprocess.CompletedProcess[str]:
     """Run a script. Its gate state is private unless `env` names a folder to share
     between calls with BANANA_TEST_GATE_HOME; the real state folder is never used."""
@@ -170,7 +171,10 @@ def run_python(
         if not env or "BANANA_OUTPUT_DIR" not in env:
             process_env["BANANA_OUTPUT_DIR"] = str(Path(directory) / "output")
         return subprocess.run(
-            [sys.executable, str(GATE_RUNNER), str(SCRIPTS / script), *arguments],
+            [
+                *(sys.executable, *python_flags, str(GATE_RUNNER)),
+                *(str(SCRIPTS / script), *arguments),
+            ],
             cwd=ROOT,
             env=process_env,
             text=True,

@@ -1,9 +1,9 @@
 {
-  "description": "Asks the person before a paid or destructive action of this plugin runs. On Bash it reads only commands that name approval_gate, approval_mcp, the folder skill-approvals, --plan or an approval ticket. On MCP it reads only this plugin's three paid tools.",
+  "description": "Asks the person before a paid or destructive action of this plugin runs. Reads only shell commands that name approval_gate, approval_mcp, the folder skill-approvals, --plan or an approval ticket, this plugin's three paid tools, and the path of each file write, to keep writes out of that folder.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
@@ -32,6 +32,45 @@
             "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
             "timeout": 10,
             "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*approval_gate*)",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*skill-approvals*)",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*--plan*)",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*APPROVAL_TICKET*)",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_gate.py\" hook; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
           }
         ]
       },
@@ -47,11 +86,18 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
             "if": "Bash(*approval_mcp*)",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_mcp.py\"; exit 0",
+            "timeout": 10,
+            "onFailure": "continue"
+          },
+          {
+            "type": "command",
+            "if": "PowerShell(*approval_mcp*)",
             "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_mcp.py\"; exit 0",
             "timeout": 10,
             "onFailure": "continue"

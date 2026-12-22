@@ -94,9 +94,15 @@ def readable_size(size: int) -> str:
     return f"{size / 1_000:.1f} KB" if size >= 1_000 else f"{size} bytes"
 
 
+# The gate turns every double quote in a line into a single one.
+_INNER_QUOTES = {"'": r"\'", "\\": r"\\"} | dict.fromkeys(
+    map(chr, approval_gate.QUOTES), r"\'"
+)
+
+
 def _quoted(text: str) -> str:
     """In quotes, so that a file name cannot pose as another part of the line."""
-    return json.dumps(text, ensure_ascii=False)
+    return f"'{text.translate(str.maketrans(_INNER_QUOTES))}'"
 
 
 def _reference_lines(
@@ -195,6 +201,10 @@ def _details(
     return [*lines, *last]
 
 
+def _isolated() -> bool:
+    return bool(sys.flags.isolated)
+
+
 def gate_command(verb: str, plan_id: str) -> str:
     """The gate's own command line, spelled exactly as the gate prints it."""
     path = os.path.abspath(approval_gate.__file__)
@@ -202,7 +212,9 @@ def gate_command(verb: str, plan_id: str) -> str:
     if os.name == "nt":
         path = path.replace("\\", "/")
         quoted = f'"{path}"' if shlex.quote(path) != path else path
-    return f"python3 {quoted} {verb} {plan_id}"
+    # An approved run is isolated exactly when the script that made the plan was.
+    flag = "-I " if verb == "run" and _isolated() else ""
+    return f"python3 {flag}{quoted} {verb} {plan_id}"
 
 
 def make_plan(

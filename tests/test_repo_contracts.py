@@ -966,10 +966,10 @@ class RepositoryContractTests(unittest.TestCase):
     def test_shared_gate_files_are_unchanged(self) -> None:
         shared = {
             "skills/banana/scripts/approval_gate.py": (
-                "cb9bdb1798d96ca23d13f5ed5770d31b0a18ea39171e888c8a7179fe6959a9da"
+                "66cbf6193292a131ebe844e9b18c8902786eaefb1ac9168f53beb5c971c58f02"
             ),
             "tests/gate/test_approval_gate.py": (
-                "6111dec11a728ed4acea3d5a5d3454739b0c8d8647e7c6672e90756d42e34268"
+                "005cb3aef05c746a91bec07b4321aa88bc85cb0fe79e09fb27950cbb68f24076"
             ),
         }
         for name, expected in shared.items():

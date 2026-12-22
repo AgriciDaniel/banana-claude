@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
@@ -284,24 +285,37 @@ class ScriptTests(PaidGateTestCase):
                 self.assertIn("usual price", decision["permissionDecisionReason"])
 
     def test_commands_are_spelled_as_the_gate_spells_them(self) -> None:
-        for name in ("posix", "nt"):
+        for name, isolated in itertools.product(("posix", "nt"), (False, True)):
             for path in (
                 "/p/approval_gate.py",
                 "/Program Files (x86)/approval_gate.py",
             ):
                 with (
-                    self.subTest(name=name, path=path),
+                    self.subTest(name=name, path=path, isolated=isolated),
                     mock.patch.object(os, "name", name),
                     mock.patch.object(approval_gate, "__file__", path),
+                    mock.patch.object(paid_gate, "_isolated", lambda: isolated),
                 ):
                     self.assertEqual(
                         paid_gate.gate_command("run", "a" * 24),
-                        approval_gate._run_command("a" * 24),
+                        approval_gate._run_command("a" * 24, isolated),
                     )
                     self.assertEqual(
                         paid_gate.gate_command("approve", "a" * 24),
                         approval_gate._approve_command("a" * 24),
                     )
+
+    def test_an_isolated_plan_prints_an_isolated_run(self) -> None:
+        _, arguments, _ = self.cases()["generate.py"]
+        for flags in ([], ["-I"]):
+            with self.subTest(flags=flags):
+                result = run_python("generate.py", *arguments, python_flags=flags)
+                self.assertEqual(result.returncode, 3, result.stderr)
+                approval = json.loads(result.stdout)["approval"]
+                command = approval["next"]["in_claude_code_with_the_plugin"]
+                self.assertEqual(command.startswith("python3 -I "), bool(flags))
+                planned = f"{sys.executable} -I " in approval["summary"]
+                self.assertEqual(planned, bool(flags))
 
     def test_any_script_text_prints_on_a_cp1252_terminal(self) -> None:
         for script, (_, arguments, _) in self.cases().items():
@@ -354,8 +368,8 @@ class RequestTests(PaidGateTestCase):
         request = paid_gate.gate_request(plan)
         text = "\n".join(request["details"])
         self.assertLessEqual(len(request["details"]), approval_gate.PROMPT_LINES)
-        names = [f'"photo {n}.png" (1.2 MB)' for n in range(14)]
-        for part in [*names, '"/pictures/private"', "55 days", "30 days"]:
+        names = [f"'photo {n}.png' (1.2 MB)" for n in range(14)]
+        for part in [*names, "'/pictures/private'", "55 days", "30 days"]:
             self.assertIn(part, text)
         for line in request["details"]:
             if line.startswith("sends") and "photo" in line:
@@ -402,21 +416,22 @@ class RequestTests(PaidGateTestCase):
             request = paid_gate.gate_request(plan, str(folder))
             summary = str(approval_gate.make_plan(**request)["summary"])
             (found,) = [d for d in request["details"] if d.startswith("sends")]
-            self.assertIn(approval_gate.clean(found, None)[:100], summary)
+            # Whole, so the quotes of this plugin and of the gate go together.
+            self.assertIn(found[:200], summary)
             return found
 
         inside = line(self.home)
         for part in (
-            '"passport-scan.png"',
+            "'passport-scan.png'",
             f"({size})",
-            f'folder "{private.resolve()}"',
-            '"product photo"',
+            f"folder '{private.resolve()}'",
+            "'product photo'",
         ):
             self.assertIn(part, inside)
         self.assertNotIn("OUTSIDE", inside)
         self.assertTrue(
             line(self.output).startswith(
-                'sends reference 1 from OUTSIDE the working folder: "passport-scan.png"'
+                "sends reference 1 from OUTSIDE the working folder: 'passport-scan.png'"
             )
         )
         # A folder whose name only starts the same way is another folder.
@@ -428,16 +443,19 @@ class RequestTests(PaidGateTestCase):
         link.symlink_to(self.image)
         request = paid_gate.gate_request(self.edit_plan(link), str(self.output))
         text = "\n".join(request["details"])
-        self.assertIn(f'"{self.image.name}"', text)
+        self.assertIn(f"'{self.image.name}'", text)
         self.assertNotIn("logo.png", text)
         self.assertIn("OUTSIDE the working folder", text)
 
     def test_a_file_name_cannot_pose_as_another_part_of_the_line(self) -> None:
-        image = self.home / 'a" (1 KB), folder "public.png'
-        image.write_bytes(self.image.read_bytes())
-        request = paid_gate.gate_request(self.edit_plan(image), str(self.output))
-        (line,) = [d for d in request["details"] if d.startswith("sends")]
-        self.assertIn('"a\\" (1 KB), folder \\"public.png"', line)
+        # The gate turns every double quote, of any shape, into a single one.
+        for quote in ("'", '"', "\u201c"):
+            with self.subTest(quote=quote):
+                image = self.home / f"a{quote} (1 KB), folder {quote}public.png"
+                image.write_bytes(self.image.read_bytes())
+                request = paid_gate.gate_request(self.edit_plan(image), "/elsewhere")
+                summary = str(approval_gate.make_plan(**request)["summary"])
+                self.assertIn(r"'a\' (1 KB), folder \'public.png'", summary)
 
     def test_files_that_do_not_fit_go_to_the_terminal_and_not_out_of_sight(
         self,
@@ -588,7 +606,7 @@ class ServerTests(PaidGateTestCase):
                 arguments = self.plan("banana_edit")
                 answer = self.hook("banana_edit", arguments)
                 shown = answer["permissionDecisionReason"]
-                self.assertIn(f'"{self.image.name}" ({len(PNG_1X1)} bytes)', shown)
+                self.assertIn(f"'{self.image.name}' ({len(PNG_1X1)} bytes)", shown)
                 self.assertIn(str(self.image.parent.resolve()), shown)
                 self.assertEqual("OUTSIDE the working folder" in shown, marked)
                 approved = answer["updatedInput"]
@@ -649,7 +667,9 @@ class ServerTests(PaidGateTestCase):
         )
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))
         entries = hooks["hooks"]["PreToolUse"]
-        matchers = [entry["matcher"] for entry in entries if entry["matcher"] != "Bash"]
+        shells = "Bash|PowerShell"
+        matchers = [entry["matcher"] for entry in entries if entry["matcher"] != shells]
+        self.assertIn("Write|Edit|MultiEdit|NotebookEdit", matchers)
         response = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert response is not None
         matched = {
@@ -664,11 +684,11 @@ class ServerTests(PaidGateTestCase):
         shell = [
             hook["if"]
             for entry in entries
-            if entry["matcher"] == "Bash"
+            if entry["matcher"] == shells
             for hook in entry["hooks"]
             if "approval_mcp.py" in hook["command"]
         ]
-        self.assertEqual(shell, ["Bash(*approval_mcp*)"])
+        self.assertEqual(shell, [f"{s}(*approval_mcp*)" for s in shells.split("|")])
 
     def test_the_server_does_not_run_as_a_planned_command(self) -> None:
         result = subprocess.run(
