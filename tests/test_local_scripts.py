@@ -254,6 +254,24 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn("output_not_writable", result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "needs POSIX links")
+    def test_typeset_refuses_a_linked_folder_before_it_asks(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder, link = Path(directory) / "real", Path(directory) / "link"
+            folder.mkdir()
+            link.symlink_to(folder, target_is_directory=True)
+            image, output = Path(directory) / "a.png", folder / "a.svg"
+            image.write_bytes(PNG_1X1)
+            output.write_text("old", encoding="utf-8")
+            result = run_python(
+                "typeset.py", "--image", str(image), "--text", "A", "--x", "0",
+                "--y", "0", "--output", str(link / "a.svg"), "--font-size", "1",
+                "--force",
+            )  # fmt: skip
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("invalid_output_directory", result.stderr)
+            self.assertEqual(output.read_text(encoding="utf-8"), "old")
+
     def test_state_from_1_4_1_names_the_migration(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "state"

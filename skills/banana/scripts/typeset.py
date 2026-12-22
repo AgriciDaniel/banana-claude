@@ -21,6 +21,7 @@ from banana_core import (
     BananaError,
     SecretSafeArgumentParser,
     _atomic_write,
+    _open_secure_directory,
     _read_regular_file_bounded,
     enforce_json_nesting_limit,
     image_dimensions,
@@ -499,6 +500,10 @@ def _write_output(
     """Write the SVG. Replacing an existing file needs a person's approval."""
     current = _existing_output(output) if force else None
     if current is not None:
+        # The same walk as the write, so a linked folder is refused before the gate.
+        descriptor = _open_secure_directory(output.parent)
+        if descriptor is not None:
+            os.close(descriptor)
         if not os.access(output.parent, os.W_OK | os.X_OK):
             raise BananaError(
                 "output_not_writable",
