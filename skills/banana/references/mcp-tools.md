@@ -216,7 +216,7 @@ SKILL.md use the same checks, plans, and output rules. They print the plan and
 exit 3. The user approves it with the printed `approve` command in their own
 terminal window. Then run the printed `run` command. Scripts read
 `GEMINI_API_KEY` from the environment and never take a key as an argument. In
-the plugin only the server has the key, so use the tools there.
+the plugin the key is not in the shell, so use the tools there.
 
 A preset is never applied by itself. Read it, merge it under the user's own
 instructions, and show the resulting brief before planning. `batch.py` refuses

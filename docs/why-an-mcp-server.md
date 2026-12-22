@@ -3,10 +3,13 @@
 Decided 2026-12-22, for version 4.0.0. The bundled server stays, because two
 things cannot be done with scripts alone:
 
-1. **The key stays out of the shell.** Claude Code stores the Gemini key as a
-   sensitive plugin value and gives it to the server process. Bash commands do
-   not get it. A script needs the key in the shell, where every other command of
-   the session could read it.
+1. **The key stays out of the shell environment.** Claude Code stores the Gemini
+   key as a sensitive plugin value and gives it to the server process. Bash
+   commands do not get it by accident. A script needs the key in the shell, where
+   every other command of the session has it too. This is no wall against a
+   hijacked session: on Linux, Claude Code keeps the value in
+   `~/.claude/.credentials.json`, which a session with Bash could read. The spend
+   cap at Google is the real limit. See [Security](../SECURITY.md).
 2. **The person sees a prompt for exactly the paid tools.** The plugin's hook and
    Claude Code's own forced prompt both work per tool. A script is one Bash
    command among many.

@@ -43,7 +43,9 @@ integration or credential-handling defect in Banana Claude is in scope.
 ## Credential design
 
 The recommended plugin path declares the Gemini key as sensitive Claude Code
-user configuration and injects it only into the bundled MCP process. Direct
+user configuration. Claude Code stores it, sets it in the environment of the
+bundled MCP process, and exports it to the plugin's hook processes, as it does
+with every plugin option. Banana's hooks do not read it. Direct
 scripts read `GEMINI_API_KEY` from the environment. They do not accept key
 arguments or put a key in a request URL. The standalone runtime deliberately
 ignores `GOOGLE_API_KEY` and `GOOGLE_AI_API_KEY` so an ambient generic Google
@@ -138,10 +140,21 @@ They could still read other files that Claude Code lets them read, or give a
 false report.
 
 The main session is different. It reads the same material and has whatever tools
-you gave it. In the plugin it does not hold the Gemini key, and it cannot pay or
-delete Banana data without your yes. In a standalone install the key is in the
-shell environment, so a hijacked session with Bash could read it. Use the plugin
-when that matters, and set a spend cap in Google AI Studio in both cases.
+you gave it. Banana's own commands do not pay or delete Banana data without your
+yes. A hijacked session with Bash could still reach:
+
+* **The Gemini key.** In a standalone install it is in the shell environment. The
+  plugin keeps it out of there, so it does not leak by accident. But Claude Code
+  has to store it: in the macOS Keychain, and on Linux and other systems without a
+  supported keychain in the file `~/.claude/.credentials.json`
+  ([source](https://code.claude.com/docs/en/settings-reference#pluginconfigs),
+  read 2026-12-22). A session with Bash runs as you and could read that file.
+* **Every other file you can read or change**, your pictures, ledger, and presets
+  included.
+
+Someone with the key can call Google without Banana and without your yes. So the
+real limit is the spend cap in Google AI Studio. Set one in both cases, and use a
+key of a project that is only for pictures.
 
 ## Output and stored data
 

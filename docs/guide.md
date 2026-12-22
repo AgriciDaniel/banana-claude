@@ -30,8 +30,9 @@ connect a paid Google service:
 ```
 
 Claude Code asks for `google_ai_api_key`. The plugin marks this value as
-sensitive and passes it only to the bundled MCP process. Do not paste the key
-into chat, an issue, or a command.
+sensitive, so Claude Code keeps it in its credential store and out of the shell
+environment. On Linux that store is a file that you, and so a session with Bash,
+can read. Do not paste the key into chat, an issue, or a command.
 
 Start with a plain-language request:
 

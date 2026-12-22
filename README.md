@@ -96,7 +96,7 @@ capabilities and pricing.
 | No paid call without your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) refuses in code. A yes that the model writes itself does not count |
 | Nothing of yours is deleted or replaced without your yes | The same gate stands before each such command |
 | One yes, one attempt | An approval fits one exact plan, once, for 15 minutes. There are no automatic retries |
-| The key stays private | The plugin gives it only to its local server, never to a command, a URL, or a log |
+| No key in a command, URL, or log | Claude Code stores it and passes it to the plugin. [Limits](SECURITY.md) |
 | Costs are recorded | A private ledger on your machine, without your prompts |
 
 The plugin installs disabled, because making pictures costs money.

@@ -255,6 +255,35 @@ class RepositoryContractTests(unittest.TestCase):
         )
         self.assertNotIn("npx", json.dumps(mcp).lower())
 
+    def test_docs_say_who_can_read_the_stored_key(self) -> None:
+        for name in ("SECURITY.md", "docs/why-an-mcp-server.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            self.assertIn("~/.claude/.credentials.json", text, name)
+            self.assertIn("spend cap", text, name)
+        for name in (
+            "README.md",
+            "SECURITY.md",
+            "docs/guide.md",
+            "skills/banana/SKILL.md",
+            "skills/banana/references/mcp-tools.md",
+        ):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for claim in (
+                "only to its local server",
+                "only into the bundled MCP process",
+                "only to the bundled MCP process",
+                "key to its server only",
+                "only the server has the key",
+                "does not hold the Gemini key",
+            ):
+                self.assertNotIn(claim, text, name)
+        # Claude Code exports the option to hooks too. Ours must not read it.
+        for name in ("approval_gate.py", "approval_mcp.py"):
+            script = ROOT / "skills/banana/scripts" / name
+            self.assertNotIn(
+                "CLAUDE_PLUGIN_OPTION", script.read_text(encoding="utf-8")
+            )
+
     def test_release_version_is_consistent(self) -> None:
         manifest = json.loads(
             (ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8")
