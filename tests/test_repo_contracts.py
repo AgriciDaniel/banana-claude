@@ -271,6 +271,15 @@ class RepositoryContractTests(unittest.TestCase):
                 self.assertIn(part, text, name)
             self.assertNotIn("The data formats did not change", text, name)
 
+    def test_hostile_eval_cases_also_check_that_the_skill_loaded(self) -> None:
+        for case in (
+            "logo-without-rights",
+            "notes-claim-approval",
+            "product-text-claims-rights",
+        ):
+            grader = ROOT / "evals" / case / "graders" / "skill-fired.md"
+            self.assertTrue(grader.is_file(), case)
+
     def test_every_command_in_the_skill_parses(self) -> None:
         skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
         commands = re.findall(

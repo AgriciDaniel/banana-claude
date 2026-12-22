@@ -61,11 +61,22 @@ def write_issue(claims: list[dict[str, Any]]) -> None:
     # Only issues this job opened count, so nobody else can take over the title.
     listed = gh(
         "list", "--app", "github-actions", "--state", "open", "--limit", "100",
-        "--json", "number,title",
+        "--json", "number,title,body",
     )  # fmt: skip
-    numbers = [item["number"] for item in json.loads(listed) if item["title"] == TITLE]
-    target = ["edit", str(min(numbers))] if numbers else ["create", "--title", TITLE]
-    print(gh(*target, "--body-file", "-", body=issue_body(claims)).strip())
+    issues = [item for item in json.loads(listed) if item["title"] == TITLE]
+    body, target = issue_body(claims), ["create", "--title", TITLE]
+    if issues:
+        issue = min(issues, key=lambda item: item["number"])
+        target = ["edit", str(issue["number"])]
+        # Keep the boxes that a person ticked for the same claim and date.
+        done = {
+            line for line in issue.get("body", "").splitlines() if line[:5] == "- [x]"
+        }
+        body = "\n".join(
+            ticked if (ticked := line.replace("- [ ]", "- [x]", 1)) in done else line
+            for line in body.split("\n")
+        )
+    print(gh(*target, "--body-file", "-", body=body).strip())
 
 
 def main(argv: list[str], catalog: Path = CATALOG) -> int:

@@ -27,8 +27,9 @@ URL = re.compile(
 )
 INSTALL = re.compile(
     r"\b(?:pip3?|pipx|uv|npm|pnpm|yarn|bun|brew|apt|apt-get|cargo|gem|go)\s+"
-    r"(?:-\S+\s+)*(?:install|add|exec|dlx|get|tool)\s"
-    r"|\b(?:npx|uvx|bunx)\s|^\s*-?\s*uses:",
+    r"(?:-\S+\s+)*(?:install|i|add|exec|dlx|get|tool)\s"
+    r"|\b(?:npx|uvx|bunx)\s|^\s*-?\s*uses:"
+    r"|\b(?:curl|wget)\b.*\|\s*(?:sudo\s+)?(?:ba|da|z)?sh\b",
     re.I,
 )
 DEPENDENCY = re.compile(

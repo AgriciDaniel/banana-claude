@@ -1,6 +1,7 @@
 # Hosts a pull request may add without failing the "Risky changes" check.
 # One host per line, exact match. A maintainer changes this file on main in a
 # change of its own, because the check reads the list from the base commit.
+127.0.0.1
 ai.google.dev
 aistudio.google.com
 cloud.google.com
@@ -12,3 +13,4 @@ example.invalid
 example.test
 generativelanguage.googleapis.com
 github.com
+localhost

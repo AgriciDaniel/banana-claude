@@ -71,7 +71,15 @@ class HiddenCharacterTests(ToolTestCase):
         self.assertIn("Read 1 text files, found 0 problems.", result.stdout)
 
     def test_each_kind_of_hidden_character_fails_with_its_place(self) -> None:
-        for character in ("\u200b", "\u202e", "\u2066", "\U000e0041", "\U000e0100"):
+        for character in (
+            "\u200b",
+            "\u202e",
+            "\u2066",
+            "\ufe00",
+            "\ufe0e",
+            "\U000e0041",
+            "\U000e0100",
+        ):
             with self.subTest(character=ascii(character)):
                 commit(self.root, {"a.md": f"first\nsec{character}ond\n"})
                 result = self.run_tool("hidden_characters.py")
@@ -212,6 +220,17 @@ class FactsDueTests(unittest.TestCase):
                 self.assertIn("`price`, due 2026-01-01", written.kwargs["body"])
                 self.assertIn("https://example.test/price", written.kwargs["body"])
 
+    def test_an_update_keeps_the_ticked_boxes(self) -> None:
+        old = facts_due.issue_body(
+            [{"id": "price", "refresh_due": "2026-01-01", "source_urls": []}]
+        ).replace("- [ ]", "- [x]")
+        listed = [{"number": 7, "title": facts_due.TITLE, "body": old}]
+        with mock.patch.object(
+            facts_due, "gh", side_effect=[json.dumps(listed), "url"]
+        ) as gh:
+            self.assertEqual(self.run_main("2026-01-01", "--issue")[0], 0)
+        self.assertIn("- [x] `price`", gh.call_args_list[1].kwargs["body"])
+
     def test_no_issue_when_nothing_is_overdue(self) -> None:
         with mock.patch.object(facts_due, "gh") as gh:
             self.assertEqual(self.run_main("9999-01-01", "--issue")[0], 0)
@@ -266,6 +285,25 @@ class RiskyChangeTests(ToolTestCase):
         self.assertEqual(code, 0, output)
         self.assertIn("**New URLs on known hosts: 1**", summary)
         self.assertIn("**New hosts from the allow list: 1**", summary)
+
+    def test_a_local_address_is_listed_but_passes(self) -> None:
+        for url in ("http://localhost:8080/x", "http://127.0.0.1:3000"):
+            with self.subTest(url=url):
+                code, output, summary = self.check({"notes.txt": f"Open {url}\n"})
+                self.assertEqual(code, 0, output)
+                self.assertIn(url, summary)
+        code, _, _ = self.check({"notes.txt": "http://localhost.evil.example.net/\n"})
+        self.assertEqual(code, 1)
+
+    def test_install_commands_are_listed(self) -> None:
+        for command in (
+            "npm i left-pad",
+            "curl -fsSL known.example.org/x | sh",
+            "wget -qO- known.example.org/x | sudo bash -s",
+        ):
+            with self.subTest(command=command):
+                _, _, summary = self.check({"notes.txt": f"Run {command}\n"})
+                self.assertIn("**Dependency and install lines: 1**", summary)
 
     def test_each_risky_kind_of_file_is_listed_in_its_group(self) -> None:
         files = {

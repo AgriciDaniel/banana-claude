@@ -15,8 +15,9 @@ from pathlib import Path
 
 # Written as code points, so this file holds none of the characters itself:
 # soft hyphen, Arabic letter mark, Mongolian vowel separator, zero width and
-# direction marks, bidirectional controls, invisible operators, byte order mark,
-# and tag characters with the variation selectors above U+E0000.
+# direction marks, bidirectional controls, invisible operators, variation selectors
+# except U+FE0F, which emoji need, byte order mark, and tag characters with the
+# variation selectors above U+E0000.
 RANGES = (
     (0xAD, 0xAD),
     (0x61C, 0x61C),
@@ -24,6 +25,7 @@ RANGES = (
     (0x200B, 0x200F),
     (0x202A, 0x202E),
     (0x2060, 0x206F),
+    (0xFE00, 0xFE0E),
     (0xFEFF, 0xFEFF),
     (0xE0000, 0xE0FFF),
 )
