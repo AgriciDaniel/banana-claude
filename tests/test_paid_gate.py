@@ -638,7 +638,15 @@ class StoppedPortfolioTests(PaidGateTestCase):
         main_thread = threading.main_thread().ident
         assert main_thread is not None
         release = threading.Event()
-        self.addCleanup(release.set)
+
+        def finish_open_calls() -> None:
+            # They write to the ledger, so they must end before its folder goes away.
+            release.set()
+            for thread in threading.enumerate():
+                if thread.name.startswith("banana-portfolio"):
+                    thread.join(10)
+
+        self.addCleanup(finish_open_calls)
 
         def answer(*_args: Any, **_kwargs: Any) -> FakeResponse:
             self.sent += 1

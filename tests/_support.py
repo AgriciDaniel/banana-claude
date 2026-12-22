@@ -20,6 +20,10 @@ if str(SCRIPTS) not in sys.path:
 
 import approval_gate  # noqa: E402
 
+# No test may reach the real ~/.banana, not even a thread that outlives its test.
+_FALLBACK_HOME = tempfile.TemporaryDirectory()
+os.environ["BANANA_HOME"] = _FALLBACK_HOME.name
+
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZrXcAAAAASUVORK5CYII="
 )
