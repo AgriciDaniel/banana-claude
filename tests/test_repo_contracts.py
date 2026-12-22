@@ -292,9 +292,7 @@ class RepositoryContractTests(unittest.TestCase):
         # Claude Code exports the option to hooks too. Ours must not read it.
         for name in ("approval_gate.py", "approval_mcp.py"):
             script = ROOT / "skills/banana/scripts" / name
-            self.assertNotIn(
-                "CLAUDE_PLUGIN_OPTION", script.read_text(encoding="utf-8")
-            )
+            self.assertNotIn("CLAUDE_PLUGIN_OPTION", script.read_text(encoding="utf-8"))
 
     def test_release_version_is_consistent(self) -> None:
         manifest = json.loads(

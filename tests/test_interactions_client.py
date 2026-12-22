@@ -742,6 +742,43 @@ class ResponseTests(unittest.TestCase):
             decode_image({"data": PNG_1X1_B64})
         self.assertEqual(caught.exception.code, "missing_output_mime")
 
+    def call_with(self, opener: Any) -> BananaError:
+        with self.assertRaises(BananaError) as caught:
+            call_interactions({"model": "m"}, api_key="synthetic-key", opener=opener)
+        return caught.exception
+
+    def test_every_unclear_end_of_a_call_warns_about_a_charge(self) -> None:
+        def stopped(*_args: Any, **_kwargs: Any) -> NoReturn:
+            raise KeyboardInterrupt
+
+        for name, opener, code in (
+            ("stopped", stopped, "interrupted"),
+            (
+                "no JSON",
+                lambda *_a, **_k: FakeResponse(b"<html>"),
+                "malformed_response",
+            ),
+            ("a list", lambda *_a, **_k: FakeResponse(b"[]"), "malformed_response"),
+        ):
+            with self.subTest(name=name):
+                error = self.call_with(opener)
+                self.assertEqual(error.code, code)
+                self.assertIn("may still have been billed", error.message)
+                self.assertIsNone(error.details["billable_attempt"])
+
+    def test_a_connection_lost_inside_an_error_answer_keeps_the_status(self) -> None:
+        class Broken(io.BytesIO):
+            def read(self, _size: int | None = -1, /) -> bytes:
+                raise ConnectionResetError
+
+        def opener(*_args: Any, **_kwargs: Any) -> NoReturn:
+            raise urllib.error.HTTPError(
+                "https://example.test", 503, "busy", Message(), Broken()
+            )
+
+        error = self.call_with(opener)
+        self.assertEqual((error.code, error.http_status), ("provider_unavailable", 503))
+
     def test_the_bytes_decide_the_type_of_a_returned_picture(self) -> None:
         for declared in (None, "image/heic", "image/png"):
             with self.subTest(declared=declared):

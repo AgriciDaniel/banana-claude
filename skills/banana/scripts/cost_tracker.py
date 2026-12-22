@@ -3139,14 +3139,13 @@ def cmd_estimate(args: argparse.Namespace) -> None:
         raise BananaError("invalid_count", "Count must be positive.")
     selected, info = get_model(args.model)
     normalized = normalize_image_size(args.resolution, info)
-    unit = estimate_image_cost(selected, normalized, batch=args.batch)
+    unit = estimate_image_cost(selected, normalized)
     print(
         json.dumps(
             {
                 "model": selected,
                 "resolution": normalized,
                 "count": args.count,
-                "batch": args.batch,
                 "estimated_image_output_usd": round(unit * args.count, 4),
                 "image_output_rate_usd": unit,
                 "estimate_basis": "nominal_requested_outputs",
@@ -3314,6 +3313,24 @@ class _RemovedConfirm(argparse.Action):
         )
 
 
+class _RemovedEstimateBatch(argparse.Action):
+    """Refuse the old estimate --batch and say why it is gone."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.exit(
+            2,
+            f"{parser.prog}: error: --batch was removed in version 4.0.0, because "
+            "Banana cannot submit a Google Batch job. Leave it out to estimate the "
+            "standard price.\n",
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
         description="Banana Claude private cost ledger",
@@ -3337,7 +3354,9 @@ def build_parser() -> argparse.ArgumentParser:
     estimate_parser.add_argument("--model", required=True)
     estimate_parser.add_argument("--resolution", required=True)
     estimate_parser.add_argument("--count", required=True, type=int)
-    estimate_parser.add_argument("--batch", action="store_true")
+    estimate_parser.add_argument(
+        "--batch", nargs=0, action=_RemovedEstimateBatch, help=argparse.SUPPRESS
+    )
 
     migration_parser = sub.add_parser(
         "migrate-v1",

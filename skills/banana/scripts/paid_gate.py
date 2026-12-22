@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shlex
+import signal
 import sys
 import textwrap
 from collections.abc import Sequence
@@ -195,6 +196,15 @@ def use_utf8_output() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def treat_stop_as_ctrl_c() -> None:
+    """Let a stop signal, for example from a timeout, end with a message."""
+
+    def stop(_signal: int, _frame: object) -> NoReturn:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 def print_plan_and_exit(plan: dict[str, Any], public: dict[str, Any]) -> NoReturn:

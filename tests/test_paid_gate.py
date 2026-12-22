@@ -595,6 +595,35 @@ class ServerTests(PaidGateTestCase):
 
 
 @unittest.skipIf(os.name == "nt", "needs POSIX signals")
+class StoppedCallTests(PaidGateTestCase):
+    def test_a_stop_by_timeout_prints_the_billing_warning(self) -> None:
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+
+        def answer(*_args: Any, **_kwargs: Any) -> FakeResponse:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)
+            return FakeResponse(completed_response())
+
+        self.provider.side_effect = answer
+        arguments = [
+            "generate.py",
+            "--prompt",
+            "a mug",
+            "--output-dir",
+            str(self.output),
+        ]
+        with (
+            mock.patch.object(sys, "argv", [*arguments, "--plan", "0" * 24]),
+            mock.patch.object(generate, "approve_or_exit", lambda *_a: "0" * 24),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(generate.main(), 1)
+        error = json.loads(stderr.getvalue())
+        self.assertEqual(error["code"], "interrupted")
+        self.assertIn("may still have been billed", error["message"])
+
+
+@unittest.skipIf(os.name == "nt", "needs POSIX signals")
 class StoppedPortfolioTests(PaidGateTestCase):
     """Ctrl-C must stop the calls that were not sent yet."""
 

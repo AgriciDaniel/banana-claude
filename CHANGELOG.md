@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the model, an allow rule, bypass mode, or `claude -p` is not enough.
 - `cost_tracker.py reset`, `presets.py delete`, replacing a preset or a typeset
   file, both 1.4.1 migrations, and the legacy cleanup need the same approval.
-- `batch.py --provider-batch` is removed. It showed a price for a job that this
-  plugin never sends.
+- `batch.py --provider-batch` and `cost_tracker.py estimate --batch` are removed.
+  They showed a price for a job that this plugin never sends.
 - The JSON of the planning scripts has the plan under `plan` and its ID as
   `approval.plan_id`. `approval_expires_at` and `approval_scope` are gone.
 - Plans last 15 minutes instead of 30. Plans made with 3.x have to be made again.
@@ -44,8 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nano Banana 2 Lite now uses Google's Interactions API, so Banana's
   `store: false` is sent for it too.
-- Billing, safety, and quota errors from Google name their real reason. A timeout
-  says that the attempt may have been billed.
+- Billing, safety, and quota errors from Google name their real reason. A timeout,
+  a stopped call, and an unreadable answer say that the attempt may have been
+  billed.
 - The request timeout is 300 seconds, and 600 for 4K and 8K. An answer may be up to
   512 MiB, because an 8K PNG can pass the old limit of 128 MiB.
 - Every provider fact was checked again on 2026-12-22 against Google's pages.

@@ -2133,9 +2133,7 @@ def _call_json_api(
             enforce_json_nesting_limit(raw)
             parsed = json.loads(raw.decode("utf-8"))
             if not isinstance(parsed, dict):
-                raise BananaError(
-                    "malformed_response", "Provider response was not a JSON object."
-                )
+                raise ValueError("not a JSON object")
             return parsed
         except urllib.error.HTTPError as exc:
             try:
@@ -2148,6 +2146,8 @@ def _call_json_api(
                     if exc.fp
                     else b""
                 )
+            except (OSError, http.client.HTTPException):
+                body = b""  # The connection broke. The status alone has to do.
             finally:
                 exc.close()
             if exc.code == 429:
@@ -2191,7 +2191,17 @@ def _call_json_api(
             ) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BananaError(
-                "malformed_response", "Provider response was not valid UTF-8 JSON."
+                "malformed_response",
+                "Google's answer was not a valid UTF-8 JSON object. "
+                + UNANSWERED_ATTEMPT_WARNING,
+                details={"billable_attempt": None},
+            ) from exc
+        except KeyboardInterrupt as exc:
+            raise BananaError(
+                "interrupted",
+                "The call was stopped before Google answered. "
+                + UNANSWERED_ATTEMPT_WARNING,
+                details={"billable_attempt": None},
             ) from exc
 
     raise BananaError(

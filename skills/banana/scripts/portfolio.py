@@ -42,6 +42,7 @@ from paid_gate import (
     add_approval_arguments,
     approve_or_exit,
     print_plan_and_exit,
+    treat_stop_as_ctrl_c,
     use_utf8_output,
 )
 
@@ -567,6 +568,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     use_utf8_output()
+    treat_stop_as_ctrl_c()
     args = build_parser().parse_args()
     try:
         references = build_reference_specs(

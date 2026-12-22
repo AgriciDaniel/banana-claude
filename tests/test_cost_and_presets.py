@@ -82,6 +82,15 @@ def portfolio_visual_brief(
 
 class CostLedgerTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "locked-file replacement is POSIX-specific")
+    def test_estimate_shows_no_price_for_a_job_banana_never_sends(self) -> None:
+        result = run_python(
+            "cost_tracker.py", "estimate", "--model", "gemini-nano-banana-3",
+            "--resolution", "1K", "--count", "3", "--batch",
+        )  # fmt: skip
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--batch was removed", result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def test_lock_entry_replacement_aborts_before_ledger_publication(self) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,

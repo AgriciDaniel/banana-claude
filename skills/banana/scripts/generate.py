@@ -26,6 +26,7 @@ from paid_gate import (
     add_approval_arguments,
     approve_or_exit,
     print_plan_and_exit,
+    treat_stop_as_ctrl_c,
     use_utf8_output,
 )
 
@@ -73,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--video-url",
         help=(
-            "HTTPS YouTube watch or short URL syntax, Nano Banana 2.1 or Flash Image; "
+            "HTTPS YouTube watch or short URL syntax, not for Lite or Pro; "
             "existence, public status, and Google accessibility are user-asserted, "
             "not preflighted; an inaccessible URL can consume the one paid attempt"
         ),
@@ -113,6 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     use_utf8_output()
+    treat_stop_as_ctrl_c()
     args = build_parser().parse_args()
     operation = "continue" if args.previous_interaction_id else "generate"
     try:

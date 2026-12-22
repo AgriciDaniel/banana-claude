@@ -162,6 +162,9 @@ possible.
      `approve` command from the plan and ask them to run it in their own
      terminal window, not with `!` in this chat. Then make the same tool call,
      or run the `run` command from the plan.
+   - A picture can take 5 minutes, at 4K and 8K up to 10. Run the `run` command
+     with the longest Bash timeout (600000) or in the background. A stopped call
+     can still be billed.
    - A no, or a refusal by the gate, ends the attempt. Do not look for another
      way. Ask what to change.
 6. Check every returned picture against the brief with
