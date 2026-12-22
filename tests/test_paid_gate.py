@@ -627,6 +627,12 @@ class StoppedCallTests(PaidGateTestCase):
 class StoppedPortfolioTests(PaidGateTestCase):
     """Ctrl-C must stop the calls that were not sent yet."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # A shell starts background jobs with Ctrl-C ignored.
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
     def run_and_stop(self, *, stop_twice: bool = False) -> dict[str, Any]:
         self.sent = 0
         main_thread = threading.main_thread().ident
