@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared, zero-dependency core for Banana Claude.
 
-The core routes each model through a documented Google API surface, keeps
+The core sends each model through Google's Interactions API, keeps
 credentials in request headers, validates requested capabilities against a
 closed catalog, and writes outputs atomically.
 """
@@ -14,6 +14,7 @@ import binascii
 import ctypes
 import errno
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from decimal import ROUND_UP, Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, NoReturn, cast
@@ -37,7 +39,8 @@ CATALOG_PATH = SKILL_DIR / "references" / "models.json"
 DEFAULT_OUTPUT_DIR = Path.home() / "Documents" / "banana-claude"
 MAX_INLINE_BYTES = 20 * 1024 * 1024
 MAX_PROMPT_CHARS = 65_536
-MAX_PROVIDER_RESPONSE_BYTES = 128 * 1024 * 1024
+# An 8K PNG in base64 can pass 128 MiB, and a refused answer is already paid.
+MAX_PROVIDER_RESPONSE_BYTES = 512 * 1024 * 1024
 MAX_PROVIDER_ERROR_BYTES = 1 * 1024 * 1024
 MAX_JSON_NESTING_DEPTH = 64
 PROVIDER_API_HOST = "generativelanguage.googleapis.com"
@@ -45,9 +48,19 @@ BIDI_CONTROL_CODEPOINTS = frozenset(
     {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 )
 TRANSIENT_HTTP_CODES = {408, 429, 500, 502, 503, 504}
+# Google advises 300 seconds or more; 4K and 8K at high thinking take minutes.
+PROVIDER_TIMEOUT_SECONDS = 300
+LARGE_IMAGE_TIMEOUT_SECONDS = 600
+UNANSWERED_ATTEMPT_WARNING = (
+    "This attempt may still have been billed. Check "
+    "https://aistudio.google.com/spend first, where a charge can take up to 24 "
+    "hours to show. A new attempt is a new possible charge and needs a new plan."
+)
+# Windows opens descriptors in text mode unless this flag is set.
+O_BINARY = int(getattr(os, "O_BINARY", 0))
 SUPPORTED_THINKING_LEVELS = {"minimal", "medium", "high"}
-# Usage field names follow Google's Interactions `Usage` and generateContent
-# `UsageMetadata` references exactly, so persisted keys map 1:1 to the docs.
+# Usage field names follow Google's Interactions `Usage` reference exactly, so
+# persisted keys map 1:1 to the docs.
 INTERACTIONS_USAGE_COUNT_KEYS = frozenset(
     {
         "total_input_tokens",
@@ -69,127 +82,89 @@ INTERACTIONS_USAGE_MODALITY_KEYS = frozenset(
 INTERACTIONS_USAGE_MODALITIES = frozenset(
     {"text", "image", "audio", "video", "document"}
 )
-GENERATE_CONTENT_USAGE_COUNT_KEYS = frozenset(
-    {
-        "promptTokenCount",
-        "candidatesTokenCount",
-        "thoughtsTokenCount",
-        "cachedContentTokenCount",
-        "toolUsePromptTokenCount",
-        "totalTokenCount",
-    }
-)
-GENERATE_CONTENT_USAGE_MODALITY_KEYS = frozenset(
-    {
-        "promptTokensDetails",
-        "candidatesTokensDetails",
-        "cacheTokensDetails",
-        "toolUsePromptTokensDetails",
-    }
-)
-GENERATE_CONTENT_USAGE_MODALITIES = frozenset(
-    {"TEXT", "IMAGE", "VIDEO", "AUDIO", "DOCUMENT", "MODALITY_UNSPECIFIED"}
-)
 MAX_USAGE_MODALITY_ENTRIES = 8
 MAX_PROVIDER_TOKEN_COUNT = 2**63 - 1
-PROVIDER_ERROR_STATUSES = frozenset(
+GENERATION_BLOCKED_CODES = frozenset(
     {
-        "ABORTED",
-        "ALREADY_EXISTS",
-        "CANCELLED",
-        "DATA_LOSS",
-        "DEADLINE_EXCEEDED",
-        "FAILED_PRECONDITION",
-        "INTERNAL",
-        "INVALID_ARGUMENT",
-        "NOT_FOUND",
-        "NOT_IMPLEMENTED",
-        "OUT_OF_RANGE",
-        "PERMISSION_DENIED",
-        "RESOURCE_EXHAUSTED",
-        "UNAUTHENTICATED",
-        "UNAVAILABLE",
-        "UNKNOWN",
+        "blocklist",
+        "content_blocked",
+        "image_other",
+        "image_prohibited_content",
+        "image_recitation",
+        "image_safety",
+        "language",
+        "prohibited_content",
+        "recitation",
+        "safety",
+        "spii",
     }
 )
+# Google's published Interactions error codes. The value is Banana's own code,
+# or None when the documented code is only named in a general error.
+PROVIDER_ERROR_CODES: dict[str, str | None] = {
+    **dict.fromkeys(GENERATION_BLOCKED_CODES, "generation_blocked"),
+    "aborted": None,
+    "already_exists": None,
+    "api_error": "provider_unavailable",
+    "authentication": "authentication_failed",
+    "cancelled": None,
+    "deadline_exceeded": "provider_unavailable",
+    "failed_precondition": "billing_required",
+    "invalid_request": None,
+    "malformed_function_call": None,
+    "malformed_tool_call": None,
+    "missing_thought_signature": None,
+    "model_not_found": "model_not_found",
+    "no_image": "no_image",
+    "not_found": None,
+    "out_of_range": None,
+    "parameter_unknown": None,
+    "payment_required": "billing_required",
+    "permission_denied": "authentication_failed",
+    "quota_exceeded": "quota_exceeded",
+    "rate_limit_exceeded": "rate_limited",
+    "service_unavailable": "provider_unavailable",
+    "too_many_requests": "rate_limited",
+    "too_many_tool_calls": None,
+    "unexpected_tool_call": None,
+    "unimplemented": None,
+}
+PROVIDER_ERROR_MESSAGES = {
+    "authentication_failed": (
+        "Google rejected the API key or its permissions. Check the key at "
+        "https://aistudio.google.com/apikey. Google no longer accepts "
+        "unrestricted standard keys, so an old key may need to be replaced."
+    ),
+    "billing_required": (
+        "Google needs working billing for this project. Check billing and prepaid "
+        "credit at https://aistudio.google.com/billing, then make a new plan."
+    ),
+    "generation_blocked": (
+        "Google blocked this image under its content policy. Change the request "
+        "before you make a new plan."
+    ),
+    "model_not_found": (
+        "Google does not offer the requested model to this project. Choose another "
+        "model from the Banana catalog, then make a new plan."
+    ),
+    "no_image": (
+        "The model could not generate an image. Change the request, then make a "
+        "new plan."
+    ),
+    "provider_unavailable": (
+        "Google's service failed or is overloaded. Wait, then make a new plan."
+    ),
+    "quota_exceeded": (
+        "The daily quota of this project is used up. Wait until it resets or ask "
+        "Google for a higher quota. Another attempt today will fail too."
+    ),
+    "rate_limited": (
+        "Google limits how fast this project may send requests. Wait, then make a "
+        "new plan."
+    ),
+}
 INTERACTION_FAILURE_STATUSES = frozenset(
     {"CANCELLED", "EXPIRED", "FAILED", "INCOMPLETE", "REQUIRES_ACTION"}
-)
-FINISH_REASONS = frozenset(
-    {
-        "BLOCKLIST",
-        "ESCALATION",
-        "FINISH_REASON_UNSPECIFIED",
-        "IMAGE_OTHER",
-        "IMAGE_PROHIBITED_CONTENT",
-        "IMAGE_RECITATION",
-        "IMAGE_SAFETY",
-        "LANGUAGE",
-        "MALFORMED_FUNCTION_CALL",
-        "MAX_TOKENS",
-        "NO_IMAGE",
-        "OTHER",
-        "PROHIBITED_CONTENT",
-        "RECITATION",
-        "SAFETY",
-        "SPII",
-        "STOP",
-        "TOO_MANY_TOOL_CALLS",
-        "UNEXPECTED_TOOL_CALL",
-    }
-)
-PROMPT_BLOCK_REASONS = frozenset(
-    {
-        "BLOCKLIST",
-        "BLOCK_REASON_UNSPECIFIED",
-        "IMAGE_PROHIBITED_CONTENT",
-        "IMAGE_SAFETY",
-        "OTHER",
-        "PROHIBITED_CONTENT",
-        "SAFETY",
-    }
-)
-SAFETY_CATEGORIES = frozenset(
-    {
-        "HARM_CATEGORY_CIVIC_INTEGRITY",
-        "HARM_CATEGORY_DANGEROUS",
-        "HARM_CATEGORY_DANGEROUS_CONTENT",
-        "HARM_CATEGORY_DEROGATORY",
-        "HARM_CATEGORY_HARASSMENT",
-        "HARM_CATEGORY_HATE_SPEECH",
-        "HARM_CATEGORY_IMAGE_DANGEROUS_CONTENT",
-        "HARM_CATEGORY_IMAGE_HARASSMENT",
-        "HARM_CATEGORY_IMAGE_HATE",
-        "HARM_CATEGORY_IMAGE_SEXUALLY_EXPLICIT",
-        "HARM_CATEGORY_MEDICAL",
-        "HARM_CATEGORY_SEXUAL",
-        "HARM_CATEGORY_SEXUALLY_EXPLICIT",
-        "HARM_CATEGORY_TOXICITY",
-        "HARM_CATEGORY_UNSPECIFIED",
-        "HARM_CATEGORY_VIOLENCE",
-    }
-)
-SAFETY_PROBABILITIES = frozenset(
-    {
-        "HARM_PROBABILITY_UNSPECIFIED",
-        "HIGH",
-        "LOW",
-        "MEDIUM",
-        "NEGLIGIBLE",
-    }
-)
-SAFETY_SEVERITIES = frozenset(
-    {
-        "HARM_SEVERITY_HIGH",
-        "HARM_SEVERITY_LOW",
-        "HARM_SEVERITY_MEDIUM",
-        "HARM_SEVERITY_NEGLIGIBLE",
-        "HARM_SEVERITY_UNSPECIFIED",
-        "HIGH",
-        "LOW",
-        "MEDIUM",
-        "NEGLIGIBLE",
-    }
 )
 REFERENCE_ROLE_KEYS = {
     "object": "objects",
@@ -281,9 +256,19 @@ class SecretSafeArgumentParser(argparse.ArgumentParser):
     """Reject invalid command lines without repeating untrusted argv text."""
 
     def error(self, message: str) -> NoReturn:
-        del message
+        """Name the option that is missing or wrong, never the value that was given."""
+        if message.startswith(
+            ("the following arguments are required: ", "one of the arguments ")
+        ):
+            safe = message
+        elif match := re.match(
+            r"argument ([^\s:]+): (expected .*|not allowed with argument .*)?", message
+        ):
+            safe = f"argument {match[1]}: {match[2] or 'invalid value'}"
+        else:
+            safe = "unknown option or argument, see --help"
         self.print_usage(sys.stderr)
-        self.exit(2, f"{self.prog}: error: invalid command-line arguments\n")
+        self.exit(2, f"{self.prog}: error: invalid command-line arguments: {safe}\n")
 
 
 class BananaError(RuntimeError):
@@ -398,7 +383,14 @@ def get_model(model: str | None = None) -> tuple[str, dict[str, Any]]:
 
 def canonical_image_size(value: str) -> str:
     """Map accepted image-size aliases to the catalog spelling."""
-    aliases = {"0.5k": "512", "512px": "512", "1k": "1K", "2k": "2K", "4k": "4K"}
+    aliases = {
+        "0.5k": "512",
+        "512px": "512",
+        "1k": "1K",
+        "2k": "2K",
+        "4k": "4K",
+        "8k": "8K",
+    }
     return aliases.get(value.strip().lower(), value.strip())
 
 
@@ -438,6 +430,41 @@ def validate_aspect_ratio(value: str, model_info: dict[str, Any]) -> str:
             f"Aspect ratio is not in Banana's allowlist for this model. Use: {supported}",
         )
     return ratio
+
+
+def attempt_cost_ceiling(
+    model_info: dict[str, Any], *, search: bool
+) -> tuple[Decimal, str]:
+    """Return the most one attempt can cost without Search, and what that counts.
+
+    Every output token is priced at the image rate, the highest output rate.
+    """
+    try:
+        limits = model_info["token_limits"]
+        rates = model_info["token_rates_usd_per_million"]
+        output_tokens, input_tokens = int(limits["output"]), int(limits["input"])
+        output_rate = Decimal(str(rates["image_output"]))
+        input_rate = Decimal(str(rates["input"]))
+    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+        raise BananaError(
+            "price_unavailable",
+            "The model catalog has no token limits or rates for this model.",
+        ) from exc
+    ceiling = (output_tokens * output_rate + input_tokens * input_rate) / 1_000_000
+    note = (
+        f"The ceiling counts the model's full limits for one request: {output_tokens:,} "
+        f"output tokens at ${output_rate:.2f} and {input_tokens:,} input tokens at "
+        f"${input_rate:.2f} per million."
+    )
+    if search:
+        policies = load_catalog()["provider_policies"]
+        note += (
+            " Google Search costs extra and is not in it: "
+            f"${policies['search_grounding_usd_per_1000_queries']} per 1,000 search "
+            f"queries after {policies['search_grounding_free_queries_per_month']:,} "
+            "free ones per month, and one request can run several queries."
+        )
+    return ceiling.quantize(Decimal("0.0001"), rounding=ROUND_UP), note
 
 
 def estimate_image_cost(model: str, image_size: str, *, batch: bool = False) -> float:
@@ -518,52 +545,51 @@ def validate_output_mime_type(
         )
     if model_info is not None and value not in model_info.get("output_mime_types", []):
         supported = ", ".join(model_info.get("output_mime_types", [])) or "none"
+        message = f"The selected model supports these output types: {supported}."
+        others = [
+            model_id
+            for model_id, info in load_catalog()["models"].items()
+            if value in info.get("output_mime_types", [])
+        ]
+        if others:
+            message += f" Models that support {value}: {', '.join(others)}."
+        raise BananaError("unsupported_output_type", message)
+    return value
+
+
+def validate_background(value: str, model_info: dict[str, Any], mime_type: str) -> str:
+    allowed = model_info.get("background_options", ["auto"])
+    if value not in allowed:
         raise BananaError(
-            "unsupported_output_type",
-            f"The selected model supports these output types: {supported}.",
+            "unsupported_background",
+            f"The selected model supports these background values: {', '.join(allowed)}. "
+            "Only a model with native transparency accepts opaque or transparent.",
+        )
+    if value == "transparent" and mime_type != "image/png":
+        raise BananaError(
+            "transparent_background_needs_png",
+            "A transparent background needs PNG output. Set the output type to image/png.",
         )
     return value
 
 
 def resolve_provider_response_format(
     *,
-    api_surface: str,
-    api_profile: dict[str, Any],
     aspect_ratio: str,
     image_size: str,
     output_mime_type: str,
+    background: str,
 ) -> dict[str, Any]:
     """Resolve the exact provider wire object before approval fingerprinting."""
-    if api_surface == "interactions":
-        return {
-            "type": "image",
-            "mime_type": output_mime_type,
-            "aspect_ratio": aspect_ratio,
-            "image_size": image_size,
-        }
-
-    wire_values = api_profile.get("wire_values")
-    if not isinstance(wire_values, dict):
-        raise BananaError(
-            "catalog_invalid", "The generateContent API profile has no wire-value map."
-        )
-
-    def mapped(group: str, value: str) -> str:
-        mapping = wire_values.get(group)
-        resolved = mapping.get(value) if isinstance(mapping, dict) else None
-        if not isinstance(resolved, str) or not resolved:
-            raise BananaError(
-                "catalog_invalid",
-                f"The generateContent API profile cannot encode {group} value '{value}'.",
-            )
-        return resolved
-
-    image_format = {
-        "mimeType": mapped("output_mime_type", output_mime_type),
-        "aspectRatio": mapped("aspect_ratio", aspect_ratio),
-        "imageSize": mapped("image_size", image_size),
+    response_format = {
+        "type": "image",
+        "mime_type": output_mime_type,
+        "aspect_ratio": aspect_ratio,
+        "image_size": image_size,
     }
-    return {"image": image_format}
+    if background != "auto":
+        response_format["background"] = background
+    return response_format
 
 
 def normalize_label(value: str) -> str:
@@ -589,7 +615,7 @@ def _read_regular_file_bounded(
     oversized_code: str,
     label: str,
 ) -> bytes:
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | O_BINARY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     if hasattr(os, "O_NONBLOCK"):
@@ -1308,6 +1334,7 @@ def build_plan(
     image_count: int = 1,
     batch: bool = False,
     mime_type: str = "image/jpeg",
+    background: str = "auto",
     destination: str | Path | None = None,
     label: str = "image",
     record_prompt: bool = False,
@@ -1348,6 +1375,7 @@ def build_plan(
         VIDEO_URL_PAID_ATTEMPT_WARNING if checked_video_url is not None else None
     )
     checked_mime_type = validate_output_mime_type(mime_type, info)
+    checked_background = validate_background(background, info, checked_mime_type)
     checked_destination = str(output_directory(destination))
     checked_label = normalize_label(label)
     api_surface = str(info.get("api_surface", ""))
@@ -1357,28 +1385,18 @@ def build_plan(
             "catalog_invalid", f"Model '{selected}' has an invalid API surface."
         )
     api_profile = catalog["api_profiles"][api_surface]
-    if api_surface == "interactions":
-        api_endpoint = str(api_profile.get("url", ""))
-    else:
-        api_endpoint = str(api_profile.get("url_template", "")).format(
-            model=urllib.parse.quote(selected, safe="")
-        )
     api_endpoint = _validated_provider_api_url(
-        api_endpoint,
+        str(api_profile.get("url", "")),
         code="catalog_invalid",
         message=f"Model '{selected}' has an invalid Google API endpoint.",
     )
 
     provider_response_format = resolve_provider_response_format(
-        api_surface=api_surface,
-        api_profile=api_profile,
         aspect_ratio=ratio,
         image_size=size,
         output_mime_type=checked_mime_type,
+        background=checked_background,
     )
-    api_profile_reported_live_probe = api_profile.get("reported_live_probe")
-    if not isinstance(api_profile_reported_live_probe, dict):
-        api_profile_reported_live_probe = None
 
     thinking_behavior = (
         f"client_override_{thinking_level}"
@@ -1462,10 +1480,10 @@ def build_plan(
             "continuation_requires_storage",
             "Stored continuation requires store=true on the interaction.",
         )
-    if store and api_surface != "interactions":
+    if store and not info["features"].get("server_managed_continuation"):
         raise BananaError(
             "storage_not_supported",
-            "The selected model is routed through generateContent and does not support stored interaction continuation here.",
+            "Banana does not store requests for the selected model. Attach the accepted image as a reference in a new edit instead.",
         )
 
     grounding_requested = bool(web_search or image_search)
@@ -1477,7 +1495,7 @@ def build_plan(
     )
     provider_storage_retention_default_days = (
         int(policies.get("interactions_paid_default_retention_days", 55))
-        if store and api_surface == "interactions"
+        if store
         else None
     )
     provider_storage_retention_options_days = (
@@ -1487,23 +1505,27 @@ def build_plan(
                 "interactions_paid_retention_options_days", [7, 14, 28, 55]
             )
         ]
-        if store and api_surface == "interactions"
+        if store
         else []
     )
     provider_storage_setting_inspectable = (
         bool(policies.get("interactions_retention_setting_client_inspectable", False))
-        if store and api_surface == "interactions"
+        if store
         else None
     )
     provider_storage_warning = (
         "Banana cannot inspect the project's configured Interactions retention period; "
         "confirm it outside this client before storing."
-        if store and api_surface == "interactions"
+        if store
         else None
     )
 
     price_each = estimate_image_cost(selected, size, batch=batch)
     estimated_image_output_usd = round(price_each * image_count, 4)
+    cost_ceiling, cost_ceiling_note = attempt_cost_ceiling(
+        info, search=grounding_requested
+    )
+    cost_ceiling_usd = format(cost_ceiling, "f")
     estimate_basis = "nominal_one_output"
     estimate_is_invoice_cap = False
     output_count_uncertain = True
@@ -1566,7 +1588,6 @@ def build_plan(
         "api_surface": api_surface,
         "api_endpoint": api_endpoint,
         "catalog_verified_on": catalog.get("verified_on"),
-        "api_profile_reported_live_probe": api_profile_reported_live_probe,
         "aspect_ratio": ratio,
         "image_size": size,
         "references": [
@@ -1601,6 +1622,7 @@ def build_plan(
         "image_count": image_count,
         "batch": bool(batch),
         "output_mime_type": checked_mime_type,
+        "background": checked_background,
         "provider_response_format": provider_response_format,
         "output_mime_documentation_conflict": output_mime_documentation_conflict,
         "output_mime_documentation_note": output_mime_documentation_note,
@@ -1609,6 +1631,8 @@ def build_plan(
         "record_prompt": bool(record_prompt),
         "image_output_rate_usd": price_each,
         "estimated_image_output_usd": estimated_image_output_usd,
+        "cost_ceiling_usd": cost_ceiling_usd,
+        "cost_ceiling_note": cost_ceiling_note,
         "estimate_basis": estimate_basis,
         "estimate_is_invoice_cap": estimate_is_invoice_cap,
         "output_count_uncertain": output_count_uncertain,
@@ -1631,7 +1655,6 @@ def build_plan(
         "api_surface": api_surface,
         "api_endpoint": api_endpoint,
         "catalog_verified_on": catalog.get("verified_on"),
-        "api_profile_reported_live_probe": api_profile_reported_live_probe,
         "aspect_ratio": ratio,
         "image_size": size,
         "image_count": image_count,
@@ -1656,6 +1679,7 @@ def build_plan(
         "store": bool(store),
         "batch": bool(batch),
         "output_mime_type": checked_mime_type,
+        "background": checked_background,
         "provider_response_format": provider_response_format,
         "output_mime_documentation_conflict": output_mime_documentation_conflict,
         "output_mime_documentation_note": output_mime_documentation_note,
@@ -1664,6 +1688,8 @@ def build_plan(
         "record_prompt": bool(record_prompt),
         "image_output_rate_usd": price_each,
         "estimated_image_output_usd": estimated_image_output_usd,
+        "cost_ceiling_usd": cost_ceiling_usd,
+        "cost_ceiling_note": cost_ceiling_note,
         "estimate_basis": estimate_basis,
         "estimate_is_invoice_cap": estimate_is_invoice_cap,
         "output_count_uncertain": output_count_uncertain,
@@ -1720,11 +1746,14 @@ def _approval_summary(plan: dict[str, Any]) -> dict[str, Any]:
         "image_size": plan["image_size"],
         "aspect_ratio": plan["aspect_ratio"],
         "output_mime_type": plan["output_mime_type"],
+        "background": plan["background"],
         "thinking_level": plan["thinking_level"],
         "thinking_behavior": plan["thinking_behavior"],
         "provider_attempt_count": plan["provider_attempt_count"],
         "image_output_rate_usd": plan["image_output_rate_usd"],
         "estimated_image_output_usd": plan["estimated_image_output_usd"],
+        "cost_ceiling_usd": plan["cost_ceiling_usd"],
+        "cost_ceiling_note": plan["cost_ceiling_note"],
         "estimate_basis": plan["estimate_basis"],
         "estimate_is_invoice_cap": plan["estimate_is_invoice_cap"],
         "output_count_uncertain": plan["output_count_uncertain"],
@@ -1765,13 +1794,10 @@ def _approval_summary(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def issue_public_plan(plan: dict[str, Any]) -> dict[str, Any]:
-    """Issue one short-lived approval capability and return the public plan."""
-    from approval_store import issue_approval
-
+def checked_public_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Check that the output can be published, then return the public plan."""
     preflight_output_publication(plan["output_directory"])
     public = public_plan(plan)
-    public.update(issue_approval(plan["request_fingerprint"], kind="single"))
     public["network_called"] = False
     return public
 
@@ -1843,43 +1869,6 @@ def build_interaction_payload(prompt: str, plan: dict[str, Any]) -> dict[str, An
     if search_types:
         payload["tools"] = [{"type": "google_search", "search_types": search_types}]
     return payload
-
-
-def build_generate_content_payload(prompt: str, plan: dict[str, Any]) -> dict[str, Any]:
-    """Build a REST generateContent payload for models absent from Interactions."""
-    parts: list[dict[str, Any]] = []
-    if plan.get("video_url"):
-        parts.append(
-            {
-                "fileData": {"fileUri": plan["video_url"]},
-                "videoMetadata": {"fps": 0.5},
-            }
-        )
-    parts.append({"text": prompt.strip()})
-    for index, reference in enumerate(plan["references"], start=1):
-        encoded = _encode_reference(reference)
-        parts.append({"text": _reference_label(index, reference)})
-        parts.append(
-            {
-                "inlineData": {
-                    "mimeType": encoded["mime_type"],
-                    "data": encoded["data"],
-                }
-            }
-        )
-
-    generation_config: dict[str, Any] = {
-        "responseModalities": ["TEXT", "IMAGE"],
-        "responseFormat": plan["provider_response_format"],
-    }
-    if plan.get("thinking_level"):
-        generation_config["thinkingConfig"] = {
-            "thinkingLevel": plan["thinking_level"].upper()
-        }
-    return {
-        "contents": [{"role": "user", "parts": parts}],
-        "generationConfig": generation_config,
-    }
 
 
 def _safe_provider_enum(value: Any, allowed: frozenset[str]) -> str | None:
@@ -1973,27 +1962,56 @@ def _validated_provider_image_mime(value: Any) -> str:
     return value
 
 
-def _provider_error_status_from_body(body: bytes) -> str | None:
+def _provider_error_code(error: Any) -> str | None:
+    """Return Google's error code when it is on the published list, else None.
+
+    Interactions sends the code in `error.code`. Google's older error format
+    has the same names in upper case in `error.status`.
+    """
+    if not isinstance(error, dict):
+        return None
+    for field in ("code", "status"):
+        value = error.get(field)
+        if isinstance(value, str) and value.lower() in PROVIDER_ERROR_CODES:
+            return value.lower()
+    return None
+
+
+def _provider_error_code_from_body(body: bytes) -> str | None:
     try:
         enforce_json_nesting_limit(body)
         parsed = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
-    error = parsed.get("error", parsed) if isinstance(parsed, dict) else None
-    if not isinstance(error, dict):
-        return None
-    status = error.get("status")
-    if not isinstance(status, str):
-        return None
-    normalized = status.strip().upper()
-    return normalized if normalized in PROVIDER_ERROR_STATUSES else None
+    return _provider_error_code(
+        parsed.get("error", parsed) if isinstance(parsed, dict) else None
+    )
 
 
-def _error_message_from_body(body: bytes) -> str:
-    provider_status = _provider_error_status_from_body(body)
-    if provider_status:
-        return f"The provider returned error status {provider_status}."
-    return "The provider returned an error response."
+def _provider_failure(
+    error_code: str | None,
+    *,
+    fallback: str,
+    http_status: int | None = None,
+) -> BananaError:
+    """Build the user's error from a published code. Google's text is never shown."""
+    code = (PROVIDER_ERROR_CODES[error_code] if error_code else None) or fallback
+    message = PROVIDER_ERROR_MESSAGES.get(
+        code,
+        "Google returned an error. Check the request, then make a new plan.",
+    )
+    if error_code:
+        message += f" Google's error code: {error_code}."
+    return BananaError(
+        code,
+        message,
+        # Google does not bill HTTP errors. A failed interaction can be billed,
+        # so it is never offered as a plain retry.
+        retryable=http_status is not None
+        and code in {"provider_unavailable", "rate_limited"},
+        http_status=http_status,
+        details={"provider_error_code": error_code} if error_code else None,
+    )
 
 
 def _read_bounded(stream: Any, *, limit: int, label: str) -> bytes:
@@ -2064,7 +2082,7 @@ def _call_json_api(
     payload: dict[str, Any],
     *,
     api_key: str | None = None,
-    timeout: int = 180,
+    timeout: int = PROVIDER_TIMEOUT_SECONDS,
     max_attempts: int = 1,
     opener: Callable[..., Any] | None = None,
     sleeper: Callable[[float], None] = time.sleep,
@@ -2092,7 +2110,7 @@ def _call_json_api(
             headers={
                 "Content-Type": "application/json",
                 "x-goog-api-key": key,
-                "User-Agent": "banana-claude/3.1.0",
+                "User-Agent": "banana-claude/4.0.0",
             },
             method="POST",
         )
@@ -2123,48 +2141,44 @@ def _call_json_api(
                 )
             finally:
                 exc.close()
-            provider_message = _error_message_from_body(body)
-            provider_status = _provider_error_status_from_body(body)
-            if exc.code in TRANSIENT_HTTP_CODES and attempt < max_attempts:
-                sleeper(float(2 ** (attempt - 1)))
-                continue
             if exc.code == 429:
-                raise BananaError(
-                    "rate_limited", provider_message, retryable=True, http_status=429
-                ) from exc
-            if exc.code in TRANSIENT_HTTP_CODES:
-                raise BananaError(
-                    "provider_unavailable",
-                    provider_message,
-                    retryable=True,
-                    http_status=exc.code,
-                ) from exc
-            if exc.code in {401, 403}:
-                raise BananaError(
-                    "authentication_failed", provider_message, http_status=exc.code
-                ) from exc
-            if exc.code == 400 and provider_status == "FAILED_PRECONDITION":
-                raise BananaError(
-                    "billing_required", provider_message, http_status=400
-                ) from exc
-            raise BananaError(
-                "provider_http_error", provider_message, http_status=exc.code
-            ) from exc
-        except urllib.error.URLError as exc:
-            if attempt < max_attempts:
+                fallback = "rate_limited"
+            elif exc.code in TRANSIENT_HTTP_CODES:
+                fallback = "provider_unavailable"
+            elif exc.code in {401, 403}:
+                fallback = "authentication_failed"
+            elif exc.code == 402:
+                fallback = "billing_required"
+            else:
+                fallback = "provider_http_error"
+            failure = _provider_failure(
+                _provider_error_code_from_body(body),
+                fallback=fallback,
+                http_status=exc.code,
+            )
+            if failure.retryable and attempt < max_attempts:
                 sleeper(float(2 ** (attempt - 1)))
                 continue
-            raise BananaError(
-                "network_error",
-                "Gemini request failed before a response was received.",
-                retryable=True,
-            ) from exc
+            raise failure from exc
         except TimeoutError as exc:
             if attempt < max_attempts:
                 sleeper(float(2 ** (attempt - 1)))
                 continue
             raise BananaError(
-                "timeout", "Gemini request timed out.", retryable=True
+                "timeout",
+                f"Google did not answer within {timeout} seconds. "
+                + UNANSWERED_ATTEMPT_WARNING,
+                details={"billable_attempt": None},
+            ) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            if attempt < max_attempts:
+                sleeper(float(2 ** (attempt - 1)))
+                continue
+            raise BananaError(
+                "network_error",
+                "The connection to Google failed before a complete answer arrived. "
+                + UNANSWERED_ATTEMPT_WARNING,
+                details={"billable_attempt": None},
             ) from exc
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise BananaError(
@@ -2181,7 +2195,7 @@ def call_interactions(
     *,
     endpoint: str | None = None,
     api_key: str | None = None,
-    timeout: int = 180,
+    timeout: int = PROVIDER_TIMEOUT_SECONDS,
     max_attempts: int = 1,
     opener: Callable[..., Any] | None = None,
     sleeper: Callable[[float], None] = time.sleep,
@@ -2204,53 +2218,14 @@ def call_interactions(
     )
 
 
-def call_generate_content(
-    payload: dict[str, Any],
-    *,
-    model: str,
-    endpoint: str | None = None,
-    api_key: str | None = None,
-    timeout: int = 180,
-    max_attempts: int = 1,
-    opener: Callable[..., Any] | None = None,
-    sleeper: Callable[[float], None] = time.sleep,
-) -> dict[str, Any]:
-    """Call the model-scoped generateContent endpoint."""
-    selected, info = get_model(model)
-    if info.get("api_surface") != "generate_content":
-        raise BananaError(
-            "api_surface_mismatch",
-            f"Model '{selected}' is not routed through generateContent.",
-        )
-    template = str(load_catalog()["api_profiles"]["generate_content"]["url_template"])
-    url = endpoint or template.format(model=urllib.parse.quote(selected, safe=""))
-    url = _validated_provider_api_url(
-        url,
-        code="api_surface_mismatch",
-        message="generateContent endpoint is not an approved Google API URL.",
-    )
-    return _call_json_api(
-        url,
-        payload,
-        api_key=api_key,
-        timeout=timeout,
-        max_attempts=max_attempts,
-        opener=opener,
-        sleeper=sleeper,
-    )
-
-
 def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
     """Extract every image, text block, citation, and search suggestion."""
     status = response.get("status")
     if status != "completed":
-        error = response.get("error")
-        if isinstance(error, dict):
-            reason = _safe_provider_enum(error.get("status"), PROVIDER_ERROR_STATUSES)
-        else:
-            reason = None
-        reason = reason or _safe_provider_enum(status, INTERACTION_FAILURE_STATUSES)
-        reason = reason or "UNKNOWN"
+        error_code = _provider_error_code(response.get("error"))
+        if error_code:
+            raise _provider_failure(error_code, fallback="interaction_not_completed")
+        reason = _safe_provider_enum(status, INTERACTION_FAILURE_STATUSES) or "UNKNOWN"
         raise BananaError(
             "interaction_not_completed", f"Interaction did not complete: {reason}"
         )
@@ -2316,150 +2291,6 @@ def extract_interaction(response: dict[str, Any]) -> dict[str, Any]:
             modality_keys=INTERACTIONS_USAGE_MODALITY_KEYS,
             allowed_modalities=INTERACTIONS_USAGE_MODALITIES,
             count_field="tokens",
-        ),
-    }
-
-
-def _safe_safety_ratings(value: Any) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    ratings: list[dict[str, Any]] = []
-    for item in value[:20]:
-        if not isinstance(item, dict):
-            continue
-        rating: dict[str, Any] = {}
-        field_allowlists = {
-            "category": SAFETY_CATEGORIES,
-            "probability": SAFETY_PROBABILITIES,
-            "severity": SAFETY_SEVERITIES,
-        }
-        for field, allowed in field_allowlists.items():
-            normalized = _safe_provider_enum(item.get(field), allowed)
-            if normalized:
-                rating[field] = normalized
-        if isinstance(item.get("blocked"), bool):
-            rating["blocked"] = item["blocked"]
-        if rating:
-            ratings.append(rating)
-    return ratings
-
-
-def extract_generate_content(response: dict[str, Any], *, model: str) -> dict[str, Any]:
-    """Normalize a generateContent response into the shared image result shape."""
-    images: list[dict[str, str]] = []
-    texts: list[str] = []
-    finish_reasons: list[str] = []
-    candidate_safety_ratings: list[dict[str, Any]] = []
-    candidates = response.get("candidates", [])
-    if not isinstance(candidates, list):
-        raise BananaError(
-            "malformed_response", "generateContent candidates must be an array."
-        )
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        finish_reason = candidate.get("finishReason") or candidate.get("finish_reason")
-        normalized_finish_reason = _safe_provider_enum(finish_reason, FINISH_REASONS)
-        if normalized_finish_reason:
-            finish_reasons.append(normalized_finish_reason)
-        candidate_safety_ratings.extend(
-            _safe_safety_ratings(
-                candidate.get("safetyRatings") or candidate.get("safety_ratings")
-            )
-        )
-        content = candidate.get("content", {})
-        if not isinstance(content, dict):
-            continue
-        parts = content.get("parts", [])
-        if not isinstance(parts, list):
-            continue
-        for part in parts:
-            if not isinstance(part, dict) or part.get("thought") is True:
-                continue
-            text = part.get("text")
-            if isinstance(text, str) and text:
-                texts.append(text)
-            inline = part.get("inlineData") or part.get("inline_data")
-            if not isinstance(inline, dict) or not inline.get("data"):
-                continue
-            mime_type = inline.get("mimeType") or inline.get("mime_type")
-            if not isinstance(mime_type, str) or not mime_type:
-                raise BananaError(
-                    "missing_output_mime",
-                    "Provider image output omitted its MIME type.",
-                )
-            if mime_type.startswith("image/"):
-                checked_mime = _validated_provider_image_mime(mime_type)
-                images.append({"data": str(inline["data"]), "mime_type": checked_mime})
-    if not images:
-        prompt_feedback = (
-            response.get("promptFeedback") or response.get("prompt_feedback") or {}
-        )
-        if not isinstance(prompt_feedback, dict):
-            prompt_feedback = {}
-        block_reason = _safe_provider_enum(
-            prompt_feedback.get("blockReason") or prompt_feedback.get("block_reason"),
-            PROMPT_BLOCK_REASONS,
-        )
-        prompt_safety_ratings = _safe_safety_ratings(
-            prompt_feedback.get("safetyRatings")
-            or prompt_feedback.get("safety_ratings")
-        )
-        if block_reason:
-            details: dict[str, Any] = {"block_reason": block_reason}
-            if prompt_safety_ratings:
-                details["safety_ratings"] = prompt_safety_ratings
-            raise BananaError(
-                "prompt_blocked",
-                f"generateContent blocked the prompt: {block_reason}.",
-                details=details,
-            )
-
-        unique_finish_reasons = list(dict.fromkeys(finish_reasons))
-        details = (
-            {"finish_reasons": unique_finish_reasons} if unique_finish_reasons else {}
-        )
-        if candidate_safety_ratings:
-            details["safety_ratings"] = candidate_safety_ratings
-        blocked_reasons = {
-            "SAFETY",
-            "BLOCKLIST",
-            "PROHIBITED_CONTENT",
-            "RECITATION",
-            "SPII",
-            "ESCALATION",
-            "IMAGE_SAFETY",
-            "IMAGE_PROHIBITED_CONTENT",
-            "IMAGE_RECITATION",
-        }
-        code = (
-            "generation_blocked"
-            if blocked_reasons.intersection(unique_finish_reasons)
-            else "no_image"
-        )
-        reason = ", ".join(unique_finish_reasons) or "NO_IMAGE_PART"
-        raise BananaError(
-            code, f"generateContent did not return an image: {reason}.", details=details
-        )
-    return {
-        "interaction_id": _safe_provider_identifier(
-            response.get("responseId") or response.get("response_id")
-        ),
-        "model": _safe_provider_identifier(
-            response.get("modelVersion") or response.get("model_version")
-        )
-        or model,
-        "status": "completed",
-        "images": images,
-        "text": "\n".join(texts).strip(),
-        "citations": [],
-        "search_suggestions": [],
-        "usage": _safe_usage(
-            response.get("usageMetadata") or response.get("usage_metadata"),
-            count_keys=GENERATE_CONTENT_USAGE_COUNT_KEYS,
-            modality_keys=GENERATE_CONTENT_USAGE_MODALITY_KEYS,
-            allowed_modalities=GENERATE_CONTENT_USAGE_MODALITIES,
-            count_field="tokenCount",
         ),
     }
 
@@ -2745,7 +2576,7 @@ def _create_publication_receipt(
     receipt_bytes: bytes,
 ) -> tuple[int, str, tuple[int, int], int]:
     source_name = f".{receipt_name}.{os.urandom(16).hex()}.tmp"
-    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | O_BINARY
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     if hasattr(os, "O_CLOEXEC"):
@@ -3025,7 +2856,7 @@ def acquire_output_publication(
                     receipt_path,
                     reason="not_one_private_single_link_regular_file",
                 )
-            read_flags = os.O_RDONLY
+            read_flags = os.O_RDONLY | O_BINARY
             if hasattr(os, "O_NOFOLLOW"):
                 read_flags |= os.O_NOFOLLOW
             if hasattr(os, "O_CLOEXEC"):
@@ -3292,6 +3123,11 @@ def _descriptor_has_exact_bytes(descriptor: int, expected: bytes) -> bool:
     )
 
 
+def _comparable_ctime_ns(metadata: os.stat_result) -> int:
+    """Return the change time. Windows reports the creation time here instead."""
+    return metadata.st_ctime_ns if os.name != "nt" else 0
+
+
 def _complete_file_receipt_matches(
     directory_descriptor: int,
     name: str,
@@ -3325,7 +3161,7 @@ def _complete_file_receipt_matches(
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
-            metadata.st_ctime_ns,
+            _comparable_ctime_ns(metadata),
         )
 
     expected_mode = 0o600 if os.name != "nt" else stat.S_IMODE(held_before.st_mode)
@@ -3366,7 +3202,7 @@ def _complete_path_file_receipt_matches(
             metadata.st_nlink,
             metadata.st_size,
             metadata.st_mtime_ns,
-            metadata.st_ctime_ns,
+            _comparable_ctime_ns(metadata),
         )
 
     expected_mode = 0o600 if os.name != "nt" else stat.S_IMODE(held_before.st_mode)
@@ -3419,7 +3255,7 @@ def _atomic_write_at(
     active_error: BaseException | None = None
     active_cause: BaseException | None = None
     try:
-        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | O_BINARY
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
         descriptor = os.open(temporary_name, flags, 0o600, dir_fd=directory_descriptor)
@@ -3783,6 +3619,11 @@ def _atomic_write(path: Path, data: bytes, *, replace: bool = True) -> tuple[int
                     "output_claim_changed",
                     "The temporary output changed before path publication.",
                 )
+            if os.name == "nt":
+                # Windows does not rename an open file. The published file is
+                # opened again below and verified in full.
+                temporary_descriptor = None
+                os.close(descriptor)
             if replace:
                 os.replace(temporary_path, absolute)
                 publication_may_exist = True
@@ -3803,6 +3644,9 @@ def _atomic_write(path: Path, data: bytes, *, replace: bool = True) -> tuple[int
                     f"Could not verify the published output: {absolute}.",
                 ) from exc
             published_identity = (published.st_dev, published.st_ino)
+            if os.name == "nt":
+                descriptor = os.open(absolute, os.O_RDONLY | O_BINARY)
+                temporary_descriptor = descriptor
             if (
                 published_identity != temporary_identity
                 or not _complete_path_file_receipt_matches(
@@ -4042,7 +3886,7 @@ def _bundle_metadata_receipt(metadata: os.stat_result) -> _BundleMetadataReceipt
         metadata.st_nlink,
         metadata.st_size,
         metadata.st_mtime_ns,
-        metadata.st_ctime_ns,
+        _comparable_ctime_ns(metadata),
     )
 
 
@@ -4178,7 +4022,7 @@ def _open_retained_bundle_member(
     expected: bytes,
 ) -> _RetainedBundleMember:
     """Reopen one published member and retain its stable baseline receipt."""
-    flags = os.O_RDONLY
+    flags = os.O_RDONLY | O_BINARY
     for optional_flag in ("O_CLOEXEC", "O_NOFOLLOW", "O_NONBLOCK"):
         flags |= int(getattr(os, optional_flag, 0))
     try:
@@ -4595,6 +4439,7 @@ def _save_interaction_with_capability(
             "operation": plan["operation"],
             "aspect_ratio": plan["aspect_ratio"],
             "image_size": plan["image_size"],
+            "background": plan["background"],
             "store": plan["store"],
             "prompt_sha256": plan["prompt_sha256"],
             "visual_brief_schema_version": VISUAL_BRIEF_SCHEMA_VERSION,
@@ -4779,7 +4624,7 @@ def execute_validated_plan(
     """Execute an already validated plan after its outer approval was consumed."""
     clean_prompt = _validated_plan_prompt(plan, prompt)
     surface = plan.get("api_surface")
-    if surface not in {"interactions", "generate_content"}:
+    if surface != "interactions":
         raise BananaError(
             "api_surface_mismatch", "The approved plan has an unsupported API surface."
         )
@@ -4827,42 +4672,26 @@ def _execute_validated_plan_with_capability(
     attempt_sha256: str,
 ) -> dict[str, Any]:
     """Execute and publish while the caller retains the directory capability."""
-    surface = plan["api_surface"]
-    if surface == "interactions":
-        payload = build_interaction_payload(clean_prompt, plan)
-        response = call_interactions(
-            payload,
-            endpoint=plan["api_endpoint"],
-            api_key=api_key,
-            max_attempts=1,
-            opener=opener,
-            sleeper=sleeper,
-        )
-        try:
-            extracted = extract_interaction(response)
-        except BaseException as exc:
-            raise _provider_response_processing_error(
-                exc,
-                attempt_sha256=attempt_sha256,
-            ) from exc
-    elif surface == "generate_content":
-        payload = build_generate_content_payload(clean_prompt, plan)
-        response = call_generate_content(
-            payload,
-            model=plan["model"],
-            endpoint=plan["api_endpoint"],
-            api_key=api_key,
-            max_attempts=1,
-            opener=opener,
-            sleeper=sleeper,
-        )
-        try:
-            extracted = extract_generate_content(response, model=plan["model"])
-        except BaseException as exc:
-            raise _provider_response_processing_error(
-                exc,
-                attempt_sha256=attempt_sha256,
-            ) from exc
+    response = call_interactions(
+        build_interaction_payload(clean_prompt, plan),
+        endpoint=plan["api_endpoint"],
+        api_key=api_key,
+        timeout=(
+            LARGE_IMAGE_TIMEOUT_SECONDS
+            if plan["image_size"] in {"4K", "8K"}
+            else PROVIDER_TIMEOUT_SECONDS
+        ),
+        max_attempts=1,
+        opener=opener,
+        sleeper=sleeper,
+    )
+    try:
+        extracted = extract_interaction(response)
+    except BaseException as exc:
+        raise _provider_response_processing_error(
+            exc,
+            attempt_sha256=attempt_sha256,
+        ) from exc
     publication_capability_error: BaseException | None = None
     try:
         _validate_output_publication_capability(
@@ -5039,7 +4868,7 @@ def execute_image(
     *,
     operation: str,
     prompt: str,
-    approval_id: str,
+    approve: Callable[[dict[str, Any]], str],
     model: str | None = None,
     aspect_ratio: str = "1:1",
     image_size: str | None = None,
@@ -5051,6 +4880,7 @@ def execute_image(
     image_search: bool = False,
     store: bool = False,
     mime_type: str = "image/jpeg",
+    background: str = "auto",
     destination: str | Path | None = None,
     label: str = "image",
     record_prompt: bool = False,
@@ -5059,7 +4889,11 @@ def execute_image(
     opener: Callable[..., Any] | None = None,
     sleeper: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Consume one approval, make one provider attempt, and save the output."""
+    """Ask `approve` for this exact plan, make one provider attempt, save the output.
+
+    `approve` gets the plan after every check that can fail. It returns the id of
+    the used approval, or raises, or exits; then nothing was sent.
+    """
     plan = build_plan(
         operation=operation,
         prompt=prompt,
@@ -5074,24 +4908,24 @@ def execute_image(
         image_search=image_search,
         store=store,
         mime_type=mime_type,
+        background=background,
         destination=destination,
         label=label,
         record_prompt=record_prompt,
         visual_brief=visual_brief,
     )
-    from approval_store import consume_approval
-
+    provider_key = api_key or api_key_from_env()
     publication_capability = acquire_output_publication(plan["output_directory"])
     try:
+        approval_id = approve(plan)
         attempt_sha256 = provider_attempt_sha256(
             request_fingerprint=plan["request_fingerprint"],
             approval_id=approval_id,
         )
-        consume_approval(approval_id, plan["request_fingerprint"], kind="single")
         return execute_validated_plan(
             plan=plan,
             prompt=prompt,
-            api_key=api_key,
+            api_key=provider_key,
             opener=opener,
             sleeper=sleeper,
             publication_capability=publication_capability,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -22,24 +23,20 @@ from tests._support import (
     PNG_1X1_B64,
     FakeResponse,
     completed_response,
-    generate_content_response,
     temporary_banana_home,
 )
 
 import banana_core
 import cost_tracker
-from approval_store import issue_approval
 from banana_core import (
     BananaError,
     api_key_from_env,
     build_interaction_payload,
     build_plan,
-    call_generate_content,
     call_interactions,
     decode_image,
     execute_image,
     execute_validated_plan,
-    extract_generate_content,
     extract_interaction,
     save_interaction,
 )
@@ -182,7 +179,7 @@ class RequestTests(unittest.TestCase):
         ) -> FakeResponse:
             nonlocal calls
             calls += 1
-            self.assertEqual(timeout, 180)
+            self.assertEqual(timeout, 300)
             self.assertEqual(request.get_header("X-goog-api-key"), AUTH_VALUE)
             handler = next(
                 item
@@ -278,7 +275,7 @@ class RequestTests(unittest.TestCase):
         self.assertNotIn(AUTH_VALUE, captured["url"])
         self.assertNotIn("?key=", captured["url"])
         self.assertEqual(captured["body"], payload)
-        self.assertEqual(captured["timeout"], 180)
+        self.assertEqual(captured["timeout"], 300)
 
     def test_transient_errors_retry_with_bounded_backoff(self) -> None:
         attempts: list[int] = []
@@ -301,7 +298,7 @@ class RequestTests(unittest.TestCase):
             max_attempts=3,
         )
         self.assertEqual(response["status"], "completed")
-        self.assertEqual(attempts, [180, 180, 180])
+        self.assertEqual(attempts, [300, 300, 300])
         self.assertEqual(sleeps, [1.0, 2.0])
 
     def test_paid_default_makes_one_provider_attempt(self) -> None:
@@ -319,33 +316,7 @@ class RequestTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.code, "provider_unavailable")
         self.assertTrue(caught.exception.retryable)
-        self.assertEqual(attempts, [180])
-
-    def test_generate_content_uses_model_scoped_v1_url(self) -> None:
-        captured: dict[str, Any] = {}
-
-        def opener(request: Any, *, timeout: int) -> FakeResponse:
-            captured["url"] = request.full_url
-            captured["body"] = json.loads(request.data.decode("utf-8"))
-            captured["headers"] = {
-                key.lower(): value for key, value in request.header_items()
-            }
-            return FakeResponse(generate_content_response())
-
-        payload = {"contents": [{"parts": [{"text": "test"}]}]}
-        response = call_generate_content(
-            payload,
-            model="gemini-3.1-flash-lite-image",
-            api_key=AUTH_VALUE,
-            opener=opener,
-        )
-        self.assertEqual(response["responseId"], "response-test")
-        self.assertEqual(
-            captured["url"],
-            "https://generativelanguage.googleapis.com/v1/models/gemini-3.1-flash-lite-image:generateContent",
-        )
-        self.assertEqual(captured["body"], payload)
-        self.assertEqual(captured["headers"]["x-goog-api-key"], AUTH_VALUE)
+        self.assertEqual(attempts, [300])
 
     def test_final_rate_limit_is_typed(self) -> None:
         def opener(_request: Any, *, timeout: int) -> NoReturn:
@@ -361,6 +332,119 @@ class RequestTests(unittest.TestCase):
             )
         self.assertEqual(caught.exception.code, "rate_limited")
         self.assertTrue(caught.exception.retryable)
+
+    def _error_for(self, status: int, error: dict[str, Any]) -> BananaError:
+        def opener(_request: Any, *, timeout: int) -> NoReturn:
+            raise provider_error(status, {"error": error})
+
+        with self.assertRaises(BananaError) as caught:
+            call_interactions({"model": "x"}, api_key=AUTH_VALUE, opener=opener)
+        return caught.exception
+
+    def test_interactions_error_codes_keep_their_reason(self) -> None:
+        secret = "private prompt sentinel"
+        cases = (
+            (402, "payment_required", "billing_required", False),
+            (400, "failed_precondition", "billing_required", False),
+            (400, "image_safety", "generation_blocked", False),
+            (400, "content_blocked", "generation_blocked", False),
+            (404, "model_not_found", "model_not_found", False),
+            (429, "quota_exceeded", "quota_exceeded", False),
+            (429, "rate_limit_exceeded", "rate_limited", True),
+            (429, "too_many_requests", "rate_limited", True),
+            (401, "authentication", "authentication_failed", False),
+            (403, "permission_denied", "authentication_failed", False),
+            (503, "service_unavailable", "provider_unavailable", True),
+            (400, "invalid_request", "provider_http_error", False),
+        )
+        for status, provider_code, expected, retryable in cases:
+            with self.subTest(provider_code=provider_code):
+                error = self._error_for(
+                    status, {"code": provider_code, "message": secret}
+                )
+                self.assertEqual(error.code, expected)
+                self.assertEqual(error.retryable, retryable)
+                self.assertEqual(error.http_status, status)
+                self.assertEqual(error.details, {"provider_error_code": provider_code})
+                self.assertNotIn(secret, json.dumps(error.as_dict()))
+
+    def test_unpublished_error_codes_stay_generic(self) -> None:
+        for error in ({"code": "brand_new_code"}, {"code": 400}, {"code": None}):
+            with self.subTest(error=error):
+                raised = self._error_for(400, error)
+                self.assertEqual(raised.code, "provider_http_error")
+                self.assertEqual(raised.details, {})
+                self.assertNotIn("brand_new_code", raised.message)
+        self.assertEqual(self._error_for(402, {}).code, "billing_required")
+
+    def test_quota_stop_is_not_retried_inside_a_retry_budget(self) -> None:
+        calls: list[bool] = []
+
+        def opener(_request: Any, *, timeout: int) -> NoReturn:
+            calls.append(True)
+            raise provider_error(429, {"error": {"code": "quota_exceeded"}})
+
+        with self.assertRaises(BananaError) as caught:
+            call_interactions(
+                {"model": "x"},
+                api_key=AUTH_VALUE,
+                opener=opener,
+                sleeper=lambda _seconds: None,
+                max_attempts=3,
+            )
+        self.assertEqual(caught.exception.code, "quota_exceeded")
+        self.assertEqual(len(calls), 1)
+
+    def test_unanswered_attempts_say_they_may_be_billed(self) -> None:
+        cases: tuple[tuple[BaseException, str], ...] = (
+            (TimeoutError("read timed out"), "timeout"),
+            (urllib.error.URLError("unreachable"), "network_error"),
+            (ConnectionResetError("reset"), "network_error"),
+            (http.client.RemoteDisconnected("closed"), "network_error"),
+            (http.client.IncompleteRead(b"half"), "network_error"),
+        )
+        for failure, expected in cases:
+            with self.subTest(failure=type(failure).__name__):
+
+                def opener(_request: Any, *, timeout: int) -> NoReturn:
+                    raise failure
+
+                with self.assertRaises(BananaError) as caught:
+                    call_interactions({"model": "x"}, api_key=AUTH_VALUE, opener=opener)
+                self.assertEqual(caught.exception.code, expected)
+                self.assertFalse(caught.exception.retryable)
+                self.assertIsNone(caught.exception.details["billable_attempt"])
+                self.assertIn("may still have been billed", caught.exception.message)
+                self.assertIn(
+                    "https://aistudio.google.com/spend", caught.exception.message
+                )
+                self.assertIn("new possible charge", caught.exception.message)
+
+    def test_large_images_wait_longer_than_the_default(self) -> None:
+        seen: dict[str, int] = {}
+        for size, level in (("1K", None), ("4K", "high"), ("8K", "high")):
+
+            def opener(_request: Any, *, timeout: int) -> NoReturn:
+                seen[size] = timeout
+                raise TimeoutError
+
+            with tempfile.TemporaryDirectory() as directory:
+                plan = build_plan(
+                    operation="generate",
+                    prompt="slow image",
+                    image_size=size,
+                    thinking_level=level,
+                    destination=directory,
+                )
+                with self.assertRaises(BananaError) as caught:
+                    execute_validated_plan(
+                        plan=plan,
+                        prompt="slow image",
+                        api_key=AUTH_VALUE,
+                        opener=opener,
+                    )
+                self.assertEqual(caught.exception.code, "timeout")
+        self.assertEqual(seen, {"1K": 300, "4K": 600, "8K": 600})
 
     def test_failed_precondition_is_classified_from_provider_status(self) -> None:
         def opener(_request: Any, *, timeout: int) -> NoReturn:
@@ -526,33 +610,6 @@ class ResponseTests(unittest.TestCase):
             extracted["search_suggestions"], ["<div>Google Search suggestion</div>"]
         )
 
-    def test_extracts_generate_content_and_skips_thought_images(self) -> None:
-        response = generate_content_response(count=2)
-        response["usageMetadata"].update(
-            {
-                "prompt": "private prompt sentinel",
-                "nested": {"prompt": "private prompt sentinel"},
-                "cachedContentTokenCount": 7,
-                "invalidCount": True,
-            }
-        )
-        response["candidates"][0]["content"]["parts"].insert(
-            0,
-            {
-                "thought": True,
-                "inlineData": {"mimeType": "image/png", "data": PNG_1X1_B64},
-            },
-        )
-        extracted = extract_generate_content(
-            response, model="gemini-3.1-flash-lite-image"
-        )
-        self.assertEqual(len(extracted["images"]), 2)
-        self.assertEqual(extracted["interaction_id"], "response-test")
-        self.assertEqual(
-            extracted["usage"],
-            {"totalTokenCount": 42, "cachedContentTokenCount": 7},
-        )
-
     def test_interactions_usage_keeps_documented_totals_and_modalities(self) -> None:
         # Google's Interactions API reference example, plus an image output entry.
         documented = {
@@ -622,110 +679,6 @@ class ResponseTests(unittest.TestCase):
         )
         self.assertNotIn("private prompt sentinel", json.dumps(usage))
 
-    def test_generate_content_usage_keeps_documented_modality_details(self) -> None:
-        response = generate_content_response()
-        response["usageMetadata"] = {
-            "promptTokenCount": 12,
-            "candidatesTokenCount": 1120,
-            "thoughtsTokenCount": 30,
-            "totalTokenCount": 1162,
-            "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 12}],
-            "candidatesTokensDetails": [
-                {"modality": "IMAGE", "tokenCount": 1120, "prompt": "sentinel"}
-            ],
-            "cacheTokensDetails": [{"modality": "video", "tokenCount": 5}],
-            "total_tokens": 99,
-            "output_tokens_by_modality": [{"modality": "image", "tokens": 1}],
-        }
-        usage = extract_generate_content(response, model="gemini-3.1-flash-lite-image")[
-            "usage"
-        ]
-        self.assertEqual(
-            usage,
-            {
-                "promptTokenCount": 12,
-                "candidatesTokenCount": 1120,
-                "thoughtsTokenCount": 30,
-                "totalTokenCount": 1162,
-                "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 12}],
-                "candidatesTokensDetails": [{"modality": "IMAGE", "tokenCount": 1120}],
-                "cacheTokensDetails": [{"modality": "VIDEO", "tokenCount": 5}],
-            },
-        )
-
-    def test_generate_content_surfaces_prompt_and_candidate_safety_reasons(
-        self,
-    ) -> None:
-        with self.assertRaises(BananaError) as caught:
-            extract_generate_content(
-                {
-                    "promptFeedback": {
-                        "blockReason": "IMAGE_SAFETY",
-                        "safetyRatings": [
-                            {
-                                "category": "HARM_CATEGORY_DANGEROUS_CONTENT",
-                                "probability": "HIGH",
-                                "blocked": True,
-                            }
-                        ],
-                    }
-                },
-                model="gemini-3.1-flash-lite-image",
-            )
-        self.assertEqual(caught.exception.code, "prompt_blocked")
-        self.assertEqual(
-            caught.exception.as_dict()["details"]["block_reason"], "IMAGE_SAFETY"
-        )
-        self.assertEqual(
-            set(caught.exception.as_dict()["details"]),
-            {"block_reason", "safety_ratings"},
-        )
-
-        with self.assertRaises(BananaError) as caught:
-            extract_generate_content(
-                {
-                    "candidates": [
-                        {
-                            "finishReason": "IMAGE_PROHIBITED_CONTENT",
-                            "safetyRatings": [
-                                {
-                                    "category": "HARM_CATEGORY_HARASSMENT",
-                                    "blocked": True,
-                                }
-                            ],
-                            "content": {"parts": []},
-                        }
-                    ]
-                },
-                model="gemini-3.1-flash-lite-image",
-            )
-        self.assertEqual(caught.exception.code, "generation_blocked")
-        self.assertEqual(
-            caught.exception.as_dict()["details"]["finish_reasons"],
-            ["IMAGE_PROHIBITED_CONTENT"],
-        )
-
-        for finish_reason in ("RECITATION", "SPII", "ESCALATION"):
-            with (
-                self.subTest(finish_reason=finish_reason),
-                self.assertRaises(BananaError) as caught,
-            ):
-                extract_generate_content(
-                    {
-                        "candidates": [
-                            {
-                                "finishReason": finish_reason,
-                                "content": {"parts": []},
-                            }
-                        ]
-                    },
-                    model="gemini-3.1-flash-lite-image",
-                )
-            self.assertEqual(caught.exception.code, "generation_blocked")
-            self.assertEqual(
-                caught.exception.as_dict()["details"]["finish_reasons"], [finish_reason]
-            )
-
     def test_provider_reason_fields_are_closed_allowlists(self) -> None:
         sentinel = "PRIVATE_PROMPT_SENTINEL"
         cases: tuple[dict[str, Any], ...] = (
@@ -745,45 +698,26 @@ class ResponseTests(unittest.TestCase):
             self.assertNotIn(sentinel, serialized)
             self.assertIn("UNKNOWN", serialized)
 
-        generate_content_cases: tuple[dict[str, Any], ...] = (
-            {
-                "promptFeedback": {
-                    "blockReason": sentinel,
-                    "safetyRatings": [
-                        {
-                            "category": sentinel,
-                            "probability": sentinel,
-                            "severity": sentinel,
-                            "blocked": True,
-                        }
-                    ],
-                }
-            },
-            {
-                "candidates": [
-                    {
-                        "finishReason": sentinel,
-                        "safetyRatings": [
-                            {
-                                "category": sentinel,
-                                "probability": sentinel,
-                                "severity": sentinel,
-                            }
-                        ],
-                        "content": {"parts": []},
-                    }
-                ]
-            },
+    def test_failed_interaction_keeps_the_published_reason(self) -> None:
+        cases = (
+            ("image_safety", "generation_blocked"),
+            ("payment_required", "billing_required"),
+            ("no_image", "no_image"),
+            ("rate_limit_exceeded", "rate_limited"),
+            ("unexpected_tool_call", "interaction_not_completed"),
         )
-        for response in generate_content_cases:
-            with (
-                self.subTest(response=response),
-                self.assertRaises(BananaError) as caught,
-            ):
-                extract_generate_content(response, model="gemini-3.1-flash-lite-image")
-            serialized = json.dumps(caught.exception.as_dict(), sort_keys=True)
-            self.assertNotIn(sentinel, serialized)
-            self.assertIn("UNKNOWN", serialized)
+        for provider_code, expected in cases:
+            with self.subTest(provider_code=provider_code):
+                with self.assertRaises(BananaError) as caught:
+                    extract_interaction(
+                        {
+                            "status": "failed",
+                            "error": {"code": provider_code, "message": "private"},
+                        }
+                    )
+                self.assertEqual(caught.exception.code, expected)
+                self.assertFalse(caught.exception.retryable)
+                self.assertNotIn("private", json.dumps(caught.exception.as_dict()))
 
     def test_noncompleted_or_imageless_response_fails_closed(self) -> None:
         with self.assertRaises(BananaError) as caught:
@@ -813,12 +747,6 @@ class ResponseTests(unittest.TestCase):
         del interaction["steps"][1]["content"][1]["mime_type"]
         with self.assertRaises(BananaError) as caught:
             extract_interaction(interaction)
-        self.assertEqual(caught.exception.code, "missing_output_mime")
-
-        generated = generate_content_response()
-        del generated["candidates"][0]["content"]["parts"][1]["inlineData"]["mimeType"]
-        with self.assertRaises(BananaError) as caught:
-            extract_generate_content(generated, model="gemini-3.1-flash-lite-image")
         self.assertEqual(caught.exception.code, "missing_output_mime")
 
     def test_atomic_artifact_and_sidecar_are_private(self) -> None:
@@ -1746,6 +1674,143 @@ class ResponseTests(unittest.TestCase):
             make_hardlink.assert_not_called()
             self.assertEqual(list(root.iterdir()), [])
 
+    def test_simulated_windows_path_write_closes_before_rename(self) -> None:
+        """Simulated: `os.name` is replaced, the file calls still run on this system."""
+        temporary_descriptors: list[int] = []
+        opened_flags: list[int] = []
+
+        class WindowsOs:
+            name = "nt"
+            O_BINARY = 0
+
+            def __getattr__(self, attribute: str) -> Any:
+                return getattr(os, attribute)
+
+            def _closed_rename(self, source: Any, target: Any) -> None:
+                with self._case.assertRaises(OSError):
+                    os.fstat(temporary_descriptors[0])
+                os.rename(source, target)
+
+            rename = replace = _closed_rename
+            _case = self
+
+            def open(self, path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+                opened_flags.append(flags)
+                return os.open(path, flags & ~0x8000, *args, **kwargs)
+
+        original_mkstemp = tempfile.mkstemp
+
+        def capture(*args: Any, **kwargs: Any) -> tuple[int, str]:
+            descriptor, name = original_mkstemp(*args, **kwargs)
+            temporary_descriptors.append(descriptor)
+            return descriptor, name
+
+        for replace in (False, True):
+            temporary_descriptors.clear()
+            opened_flags.clear()
+            with tempfile.TemporaryDirectory() as directory:
+                target = Path(directory) / "out.png"
+                with (
+                    patch.object(banana_core, "os", WindowsOs()),
+                    patch.object(banana_core, "O_BINARY", 0x8000),
+                    patch.object(tempfile, "mkstemp", side_effect=capture),
+                ):
+                    identity = banana_core._atomic_write(
+                        target, PNG_1X1, replace=replace
+                    )
+                metadata = target.stat()
+                self.assertEqual(identity, (metadata.st_dev, metadata.st_ino))
+                self.assertEqual(target.read_bytes(), PNG_1X1)
+                self.assertEqual(list(Path(directory).iterdir()), [target])
+                self.assertEqual(opened_flags, [os.O_RDONLY | 0x8000])
+
+    def test_simulated_windows_write_rejects_a_file_changed_after_rename(self) -> None:
+        class WindowsOs:
+            name = "nt"
+
+            def __getattr__(self, attribute: str) -> Any:
+                return getattr(os, attribute)
+
+            def rename(self, source: Any, target: Any) -> None:
+                os.rename(source, target)
+                Path(target).write_bytes(b"other")
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "out.png"
+            with patch.object(banana_core, "os", WindowsOs()):
+                with self.assertRaises(BananaError) as caught:
+                    banana_core._atomic_write(target, PNG_1X1, replace=False)
+            self.assertEqual(caught.exception.code, "output_publication_retained")
+            self.assertEqual(target.read_bytes(), b"other")
+
+    def test_change_time_is_compared_on_posix_only(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            metadata = os.stat(directory)
+            self.assertEqual(
+                banana_core._bundle_metadata_receipt(metadata).ctime_ns,
+                metadata.st_ctime_ns,
+            )
+            with patch.object(os, "name", "nt"):
+                self.assertEqual(
+                    banana_core._bundle_metadata_receipt(metadata).ctime_ns, 0
+                )
+
+    def test_descriptors_are_opened_in_binary_mode(self) -> None:
+        plan = build_plan(operation="generate", prompt="binary flags")
+        flags: list[int] = []
+        original_open = os.open
+
+        def capture(path: Any, value: int, *args: Any, **kwargs: Any) -> int:
+            flags.append(value)
+            return original_open(path, value & ~marker, *args, **kwargs)
+
+        marker = 1 << 30
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(banana_core, "O_BINARY", marker),
+                patch.object(os, "open", side_effect=capture),
+            ):
+                banana_core.preflight_output_publication(directory)
+                banana_core.preflight_output_publication(directory)
+                save_interaction(
+                    extract_interaction(completed_response()),
+                    plan=plan,
+                    prompt="binary flags",
+                    destination=directory,
+                )
+                banana_core._read_regular_file_bounded(
+                    next(Path(directory).glob("*.jpg")),
+                    max_bytes=1_000_000,
+                    unreadable_code="x",
+                    oversized_code="x",
+                    label="Image",
+                )
+        files = [value for value in flags if not value & os.O_DIRECTORY]
+        self.assertGreaterEqual(len(files), 6)
+        self.assertTrue(all(value & marker for value in files))
+
+    def test_png_output_gets_a_png_file_and_sidecar(self) -> None:
+        plan = build_plan(
+            operation="generate",
+            prompt="sticker",
+            mime_type="image/png",
+            background="transparent",
+        )
+        extracted = extract_interaction(completed_response(mime_type="image/png"))
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = save_interaction(
+                extracted, plan=plan, prompt="sticker", destination=directory
+            )
+            image = Path(artifacts[0]["path"])
+            self.assertEqual(image.suffix, ".png")
+            self.assertEqual(image.read_bytes(), PNG_1X1)
+            sidecar = json.loads(Path(artifacts[0]["metadata_path"]).read_text("utf-8"))
+        self.assertEqual(sidecar["artifact"]["mime_type"], "image/png")
+        self.assertEqual(
+            (sidecar["artifact"]["width"], sidecar["artifact"]["height"]), (1, 1)
+        )
+        self.assertEqual(sidecar["background"], "transparent")
+
     def test_final_bundle_stat_oserror_is_typed_and_outputs_are_retained(
         self,
     ) -> None:
@@ -1856,54 +1921,67 @@ class ResponseTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "output_type_mismatch")
             self.assertEqual(list(Path(directory).iterdir()), [])
 
-    def test_exact_plan_confirmation_precedes_network(self) -> None:
-        calls: list[bool] = []
+    def test_approval_comes_after_the_checks_and_before_the_network(self) -> None:
+        events: list[str] = []
 
         def opener(_request: Any, **_kwargs: Any) -> FakeResponse:
-            calls.append(True)
+            events.append("network")
             return FakeResponse(completed_response())
+
+        def approve(plan: dict[str, Any]) -> str:
+            events.append("approve")
+            self.assertEqual(plan["prompt"], "approved prompt")
+            self.assertTrue(
+                (
+                    Path(plan["output_directory"])
+                    / banana_core.PUBLICATION_CAPABILITY_NAME
+                ).is_file()
+            )
+            return "test-approval"
+
+        def refuse(_plan: dict[str, Any]) -> str:
+            events.append("refuse")
+            raise BananaError("approval_needed", "No.")
 
         with tempfile.TemporaryDirectory() as directory, temporary_banana_home():
             with self.assertRaises(BananaError) as caught:
                 execute_image(
                     operation="generate",
                     prompt="approved prompt",
-                    approval_id="wrong-plan",
+                    approve=refuse,
                     destination=directory,
                     api_key=AUTH_VALUE,
                     opener=opener,
                 )
-            self.assertEqual(caught.exception.code, "invalid_approval")
-            self.assertEqual(calls, [])
+            self.assertEqual(caught.exception.code, "approval_needed")
+            self.assertEqual(events, ["refuse"])
+            events.clear()
 
-            plan = build_plan(
-                operation="generate", prompt="approved prompt", destination=directory
-            )
-            approval = issue_approval(plan["request_fingerprint"], kind="single")
             result = execute_image(
                 operation="generate",
                 prompt="approved prompt",
-                approval_id=approval["approval_id"],
+                approve=approve,
                 destination=directory,
                 api_key=AUTH_VALUE,
                 opener=opener,
             )
+            self.assertEqual(events, ["approve", "network"])
             self.assertTrue(result["ok"])
             self.assertTrue(result["transport_ok"])
             self.assertEqual(result["visual_review_status"], "needs_review")
-            self.assertEqual(len(calls), 1)
             self.assertEqual(len(result["artifacts"]), 1)
-            with self.assertRaises(BananaError) as caught:
-                execute_image(
-                    operation="generate",
-                    prompt="approved prompt",
-                    approval_id=approval["approval_id"],
-                    destination=directory,
-                    api_key=AUTH_VALUE,
-                    opener=opener,
-                )
-            self.assertEqual(caught.exception.code, "approval_already_used")
-            self.assertEqual(len(calls), 1)
+
+    def test_missing_key_stops_before_the_approval(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.dict(os.environ, {"GEMINI_API_KEY": ""}):
+                with self.assertRaises(BananaError) as caught:
+                    execute_image(
+                        operation="generate",
+                        prompt="no key",
+                        approve=lambda _plan: self.fail("asked without a key"),
+                        destination=directory,
+                    )
+        self.assertEqual(caught.exception.code, "missing_api_key")
 
     def test_publication_capability_is_proven_before_provider_io(self) -> None:
         calls: list[bool] = []
@@ -1952,9 +2030,12 @@ class ResponseTests(unittest.TestCase):
             )
             self.assertEqual(receipt["directory_inode"], Path(directory).stat().st_ino)
 
-    def test_invalid_approval_closes_preacquired_publication_capability(self) -> None:
+    def test_refused_approval_closes_preacquired_publication_capability(self) -> None:
         held: list[banana_core.OutputPublicationCapability] = []
         original_acquire = banana_core.acquire_output_publication
+
+        def refuse(_plan: dict[str, Any]) -> str:
+            raise BananaError("approval_needed", "No.")
 
         def capture(
             path: str | Path,
@@ -1972,13 +2053,13 @@ class ResponseTests(unittest.TestCase):
                 with self.assertRaises(BananaError) as caught:
                     execute_image(
                         operation="generate",
-                        prompt="invalid approval cleanup",
-                        approval_id="invalid",
+                        prompt="refused approval cleanup",
+                        approve=refuse,
                         destination=directory,
                         api_key=AUTH_VALUE,
                     )
 
-        self.assertEqual(caught.exception.code, "invalid_approval")
+        self.assertEqual(caught.exception.code, "approval_needed")
         self.assertEqual(len(held), 1)
         self.assertTrue(held[0].closed)
 
@@ -2732,12 +2813,6 @@ class ResponseTests(unittest.TestCase):
                 destination.mkdir()
                 return FakeResponse(completed_response())
 
-            plan = build_plan(
-                operation="generate",
-                prompt="directory swap",
-                destination=destination,
-            )
-            approval = issue_approval(plan["request_fingerprint"], kind="single")
             with patch.object(
                 banana_core,
                 "acquire_output_publication",
@@ -2747,7 +2822,7 @@ class ResponseTests(unittest.TestCase):
                     execute_image(
                         operation="generate",
                         prompt="directory swap",
-                        approval_id=approval["approval_id"],
+                        approve=lambda _plan: "test-approval",
                         destination=destination,
                         api_key=AUTH_VALUE,
                         opener=swapping_opener,
@@ -2768,73 +2843,48 @@ class ResponseTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     os.fstat(descriptor)
 
-    def test_lite_execution_routes_to_generate_content(self) -> None:
+    def test_lite_runs_on_interactions_without_storage(self) -> None:
         captured: dict[str, Any] = {}
 
         def opener(request: Any, **_kwargs: Any) -> FakeResponse:
             captured["url"] = request.full_url
             captured["body"] = json.loads(request.data.decode("utf-8"))
-            return FakeResponse(generate_content_response())
+            return FakeResponse(completed_response())
 
         with tempfile.TemporaryDirectory() as directory, temporary_banana_home():
-            plan = build_plan(
-                operation="generate",
-                prompt="fast draft",
-                model="gemini-3.1-flash-lite-image",
-                destination=directory,
-            )
-            approval = issue_approval(plan["request_fingerprint"], kind="single")
             result = execute_image(
                 operation="generate",
                 prompt="fast draft",
                 model="gemini-3.1-flash-lite-image",
-                approval_id=approval["approval_id"],
+                thinking_level="high",
+                approve=lambda _plan: "test-approval",
                 destination=directory,
                 api_key=AUTH_VALUE,
                 opener=opener,
             )
         self.assertTrue(result["ok"])
-        self.assertIn(":generateContent", captured["url"])
-        self.assertIn("generationConfig", captured["body"])
-        self.assertEqual(result["plan"]["api_surface"], "generate_content")
-
-    def test_lite_execution_routes_to_generate_content_with_image_size(self) -> None:
-        captured: dict[str, Any] = {}
-
-        def opener(request: Any, **_kwargs: Any) -> FakeResponse:
-            captured["url"] = request.full_url
-            captured["body"] = json.loads(request.data.decode("utf-8"))
-            response = generate_content_response()
-            response["modelVersion"] = "gemini-3.1-flash-lite-image"
-            return FakeResponse(response)
-
-        with tempfile.TemporaryDirectory() as directory, temporary_banana_home():
-            plan = build_plan(
-                operation="generate",
-                prompt="lite draft",
-                model="gemini-3.1-flash-lite-image",
-                destination=directory,
-            )
-            approval = issue_approval(plan["request_fingerprint"], kind="single")
-            result = execute_image(
-                operation="generate",
-                prompt="lite draft",
-                model="gemini-3.1-flash-lite-image",
-                approval_id=approval["approval_id"],
-                destination=directory,
-                api_key=AUTH_VALUE,
-                opener=opener,
-            )
-        self.assertIn("gemini-3.1-flash-lite-image:generateContent", captured["url"])
         self.assertEqual(
-            captured["body"]["generationConfig"]["responseFormat"]["image"][
-                "imageSize"
-            ],
-            "IMAGE_SIZE_ONE_K",
+            captured["url"],
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
         )
-        self.assertEqual(result["plan"]["api_surface"], "generate_content")
+        self.assertEqual(
+            captured["body"],
+            {
+                "model": "gemini-3.1-flash-lite-image",
+                "input": [{"type": "text", "text": "fast draft"}],
+                "response_format": {
+                    "type": "image",
+                    "mime_type": "image/jpeg",
+                    "aspect_ratio": "1:1",
+                    "image_size": "1K",
+                },
+                "store": False,
+                "generation_config": {"thinking_level": "high"},
+            },
+        )
+        self.assertEqual(result["plan"]["api_surface"], "interactions")
 
-    def test_changed_reference_invalidates_approval_before_network(self) -> None:
+    def test_reference_changed_after_approval_stops_before_network(self) -> None:
         calls: list[bool] = []
 
         def opener(_request: Any, **_kwargs: Any) -> FakeResponse:
@@ -2846,27 +2896,23 @@ class ResponseTests(unittest.TestCase):
             output = Path(directory) / "output"
             image.write_bytes(PNG_1X1)
             reference = provider_reference(image)
-            plan = build_plan(
-                operation="edit",
-                prompt="change only the color",
-                reference_paths=[reference],
-                destination=output,
-                visual_brief=brief_for_reference(reference),
-            )
-            approval = issue_approval(plan["request_fingerprint"], kind="single")
-            image.write_bytes(PNG_1X1 + b"changed")
+
+            def approve(_plan: dict[str, Any]) -> str:
+                image.write_bytes(PNG_1X1 + b"changed")
+                return "test-approval"
+
             with self.assertRaises(BananaError) as caught:
                 execute_image(
                     operation="edit",
                     prompt="change only the color",
-                    reference_paths=[provider_reference(image)],
-                    visual_brief=brief_for_reference(provider_reference(image)),
-                    approval_id=approval["approval_id"],
+                    reference_paths=[reference],
+                    visual_brief=brief_for_reference(reference),
+                    approve=approve,
                     destination=output,
                     api_key=AUTH_VALUE,
                     opener=opener,
                 )
-            self.assertEqual(caught.exception.code, "plan_mismatch")
+            self.assertEqual(caught.exception.code, "reference_changed")
             self.assertEqual(calls, [])
 
 
