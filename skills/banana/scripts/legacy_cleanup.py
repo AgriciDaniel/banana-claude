@@ -16,6 +16,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
 from banana_core import (
     BananaError,
     SecretSafeArgumentParser,

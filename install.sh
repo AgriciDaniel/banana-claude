@@ -118,7 +118,7 @@ prepare_backup_root() {
 
 # Names old copies in the skills folder and, in a terminal, offers to move them.
 offer_to_move_old_copies() {
-    python3 -B "${SOURCE_DIR}/scripts/doctor.py" --move-old-copies || true
+    python3 -I -B "${SOURCE_DIR}/scripts/doctor.py" --move-old-copies || true
 }
 
 mkdir -p -- "${INSTALL_ROOT}"

@@ -241,14 +241,14 @@ picture. Without agents, do the same steps yourself and call it `lead_review`.
 
 ## Scripts
 
-    python3 "${CLAUDE_SKILL_DIR}/scripts/generate.py" --prompt "..."
-    python3 "${CLAUDE_SKILL_DIR}/scripts/edit.py" --image /path/input.png --reference-name "front product photo" --reference-role object --reference-purpose "preserve geometry" --brief-file /path/brief.json --prompt "..."
-    python3 "${CLAUDE_SKILL_DIR}/scripts/portfolio.py" --prompt "..." --model gemini-nano-banana-3 --model gemini-3-pro-image --brief-file /path/brief.json
-    python3 "${CLAUDE_SKILL_DIR}/scripts/typeset.py" --image /path/input.png --layers-file /path/layers.json
-    python3 "${CLAUDE_SKILL_DIR}/scripts/batch.py" --csv /path/plan.csv
-    python3 "${CLAUDE_SKILL_DIR}/scripts/presets.py" list
-    python3 "${CLAUDE_SKILL_DIR}/scripts/cost_tracker.py" summary
-    python3 "${CLAUDE_SKILL_DIR}/scripts/doctor.py"
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/generate.py" --prompt "..."
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/edit.py" --image /path/input.png --reference-name "front product photo" --reference-role object --reference-purpose "preserve geometry" --brief-file /path/brief.json --prompt "..."
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/portfolio.py" --prompt "..." --model gemini-nano-banana-3 --model gemini-3-pro-image --brief-file /path/brief.json
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/typeset.py" --image /path/input.png --layers-file /path/layers.json
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/batch.py" --csv /path/plan.csv
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/presets.py" list
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/cost_tracker.py" summary
+    python3 -I "${CLAUDE_SKILL_DIR}/scripts/doctor.py"
 
 The other files name scripts only by file name; they are all in
 `"${CLAUDE_SKILL_DIR}/scripts"`. Each has `--help`. Exit code 3 means that a

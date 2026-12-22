@@ -14,6 +14,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
 from banana_core import (
     CATALOG_PATH,
     BananaError,
@@ -66,7 +69,7 @@ def _outdated_standalone() -> Path | None:
 
 
 def move_command() -> str:
-    return f"python3 {shlex.quote(os.path.abspath(__file__))} --move-old-copies"
+    return f"python3 -I {shlex.quote(os.path.abspath(__file__))} --move-old-copies"
 
 
 def move_old_copies() -> int:

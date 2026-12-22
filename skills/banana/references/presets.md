@@ -93,10 +93,10 @@ and data transfer.
 
 SCRIPTS stands for the scripts folder named in SKILL.md. Use its full path.
 
-    python3 "SCRIPTS/presets.py" list
-    python3 "SCRIPTS/presets.py" show quiet-precision
+    python3 -I "SCRIPTS/presets.py" list
+    python3 -I "SCRIPTS/presets.py" show quiet-precision
 
-    python3 "SCRIPTS/presets.py" create quiet-precision \
+    python3 -I "SCRIPTS/presets.py" create quiet-precision \
       --description "Restrained product and editorial system" \
       --visual-thesis "Calm engineered objects in lived-in spaces" \
       --signature-element "One narrow stripe of directional light" \
@@ -105,7 +105,7 @@ SCRIPTS stands for the scripts folder named in SKILL.md. Use its full path.
       --freedom "surface texture" \
       --reference '{"path":"/approved/logo-primary.png","role":"object","purpose":"approved logo geometry","subject_id":"primary-logo"}'
 
-    python3 "SCRIPTS/presets.py" delete quiet-precision
+    python3 -I "SCRIPTS/presets.py" delete quiet-precision
 
 Each --reference value is one JSON object and can be repeated. `show` adds the
 file's path as `source` and `"untrusted": true` to its output. Neither is stored
@@ -134,8 +134,8 @@ Version 1.4.1 presets are unversioned and use `colors`, `style`, `lighting`,
 `mood`, `default_ratio`, and `default_resolution`. Normal version-3 loading
 rejects that structure. Preview one exact migration at a time, then run it:
 
-    python3 "SCRIPTS/presets.py" migrate-v1 quiet-precision --dry-run
-    python3 "SCRIPTS/presets.py" migrate-v1 quiet-precision
+    python3 -I "SCRIPTS/presets.py" migrate-v1 quiet-precision --dry-run
+    python3 -I "SCRIPTS/presets.py" migrate-v1 quiet-precision
 
 The dry run is read-only and prints the complete schema-2 proposal, mapping
 disclosure, `requires_review: true`, and a fingerprint bound to the source

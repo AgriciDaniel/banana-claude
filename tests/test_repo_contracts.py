@@ -252,7 +252,7 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertEqual(mcp["command"], "python3")
         self.assertEqual(
             mcp["args"],
-            ["${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/mcp_server.py"],
+            ["-I", "${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/mcp_server.py"],
         )
         self.assertEqual(
             mcp["env"]["GEMINI_API_KEY"], "${user_config.google_ai_api_key}"
@@ -280,10 +280,87 @@ class RepositoryContractTests(unittest.TestCase):
             grader = ROOT / "evals" / case / "graders" / "skill-fired.md"
             self.assertTrue(grader.is_file(), case)
 
+    def test_every_script_starts_isolated(self) -> None:
+        """`-I` ignores PYTHONPATH, the user site folder and the script's folder."""
+        scripts = [
+            path
+            for path in sorted((ROOT / "skills/banana/scripts").glob("*.py"))
+            if "__main__" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(len(scripts), 12)
+        for path in scripts:
+            if path.name in {"mcp_server.py", "approval_mcp.py"}:
+                continue  # They read standard input and have no --help.
+            with self.subTest(script=path.name):
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", str(path), "--help"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage:", result.stdout)
+
+        server = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))[
+            "mcpServers"
+        ]["banana"]
+        arguments = [
+            argument.replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))
+            for argument in server["args"]
+        ]
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(
+                [sys.executable, "-B", *arguments],
+                input=json.dumps(request) + "\n",
+                capture_output=True,
+                text=True,
+                timeout=30,
+                cwd=folder,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual(answer["result"]["serverInfo"]["name"], "banana-claude")
+
+    def test_every_printed_command_starts_isolated(self) -> None:
+        texts = [
+            "README.md",
+            "install.sh",
+            ".github/releases/v4.0.0.md",
+            *(
+                str(path.relative_to(ROOT))
+                for folder in ("docs", "skills/banana")
+                for path in (ROOT / folder).rglob("*.md")
+            ),
+        ]
+        found = 0
+        for name in texts:
+            for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
+                # The gate prints its own command, and its hook accepts only that.
+                if re.search(r"\bpython3 .*scripts/\w+\.py", line, re.I) and (
+                    "approval_gate.py" not in line
+                ):
+                    found += 1
+                    with self.subTest(file=name, line=line.strip()):
+                        self.assertRegex(line, r"\bpython3 -I ")
+        self.assertGreater(found, 20)
+        self.assertIn(" -I ", import_module("doctor").move_command())
+
     def test_every_command_in_the_skill_parses(self) -> None:
         skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
         commands = re.findall(
-            r'^ {4}python3 "\$\{CLAUDE_SKILL_DIR\}/scripts/(\w+)\.py"(.*)$', skill, re.M
+            r'^ {4}python3 -I "\$\{CLAUDE_SKILL_DIR\}/scripts/(\w+)\.py"(.*)$',
+            skill,
+            re.M,
         )
         self.assertGreater(len(commands), 6)
         for name, arguments in commands:
@@ -633,7 +710,7 @@ class RepositoryContractTests(unittest.TestCase):
 
         output_tool = re.compile(
             r"(?m)^\s*(?:(?:magick(?!\s+identify\b)|convert|ffmpeg|potrace)\b|"
-            r'python3 "[^"\n]*/typeset\.py"(?=\s))'
+            r'python3 -I "[^"\n]*/typeset\.py"(?=\s))'
         )
         tool_count = 0
         literal_destinations: list[str] = []

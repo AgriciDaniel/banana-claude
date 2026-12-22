@@ -203,7 +203,7 @@ line, or an approved brand font must not be regenerated:
 
 ```bash
 banana_render_new_destination "final-exact-copy.svg" \
-  python3 "SCRIPTS/typeset.py" \
+  python3 -I "SCRIPTS/typeset.py" \
     --image input.png --text "EXACT APPROVED COPY" \
     --x 120 --y 180 --font-size 64 --font-weight 700 \
     --font-file approved-font.woff2 \
@@ -229,7 +229,7 @@ For several text blocks or an exact supplied logo, use an ordered layer file:
 
 ```bash
 banana_render_new_destination "final-layered.svg" \
-  python3 "SCRIPTS/typeset.py" --image input.png \
+  python3 -I "SCRIPTS/typeset.py" --image input.png \
     --layers-file layers.json --output "__BANANA_RENDER_OUTPUT__"
 ```
 

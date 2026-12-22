@@ -16,6 +16,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
 import approval_gate
 from banana_core import (
     BananaError,

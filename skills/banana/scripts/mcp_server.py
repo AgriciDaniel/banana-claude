@@ -12,8 +12,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from typing import Any, BinaryIO
+
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from banana_core import (
     MAX_PROMPT_CHARS,

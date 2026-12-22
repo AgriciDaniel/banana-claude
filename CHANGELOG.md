@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The request timeout is 300 seconds, and 600 for 4K and 8K. An answer may be up to
   512 MiB, because an 8K PNG can pass the old limit of 128 MiB.
 - Every provider fact was checked again on 2026-12-22 against Google's pages.
+- The server and the scripts start with `python3 -I`, so Python ignores
+  `PYTHONPATH` and the user site folder there.
 - The plan is shown with four lines first: picture, model and price, what goes to
   Google, and where it is saved.
 - Doctor reports a check that it could not run as "not checked".

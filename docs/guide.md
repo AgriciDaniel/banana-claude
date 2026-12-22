@@ -136,15 +136,15 @@ plugin.
 1. Run the redacted, read-only scan:
 
    ```bash
-   python3 skills/banana/scripts/legacy_cleanup.py scan --json
+   python3 -I skills/banana/scripts/legacy_cleanup.py scan --json
    ```
 
 2. If cleanup is needed, preview the proposal, then start it. It prints a plan and
    an `approve` command and exits 3. Run the two printed commands:
 
    ```bash
-   python3 skills/banana/scripts/legacy_cleanup.py remediate --dry-run --json
-   python3 skills/banana/scripts/legacy_cleanup.py remediate --json
+   python3 -I skills/banana/scripts/legacy_cleanup.py remediate --dry-run --json
+   python3 -I skills/banana/scripts/legacy_cleanup.py remediate --json
    ```
 
 3. If the scan reports a stored credential, revoke or rotate it in
@@ -156,22 +156,22 @@ plugin.
    installed skill directory:
 
    ```bash
-   python3 skills/banana/scripts/doctor.py --json
+   python3 -I skills/banana/scripts/doctor.py --json
    ```
 
 5. If an old cost ledger is present, preview its migration, start it, and approve
    it in the same way:
 
    ```bash
-   python3 skills/banana/scripts/cost_tracker.py migrate-v1 --dry-run
-   python3 skills/banana/scripts/cost_tracker.py migrate-v1
+   python3 -I skills/banana/scripts/cost_tracker.py migrate-v1 --dry-run
+   python3 -I skills/banana/scripts/cost_tracker.py migrate-v1
    ```
 
 6. Repeat this for each old preset:
 
    ```bash
-   python3 skills/banana/scripts/presets.py migrate-v1 quiet-precision --dry-run
-   python3 skills/banana/scripts/presets.py migrate-v1 quiet-precision
+   python3 -I skills/banana/scripts/presets.py migrate-v1 quiet-precision --dry-run
+   python3 -I skills/banana/scripts/presets.py migrate-v1 quiet-precision
    ```
 
 These scans, cleanup steps, and migrations are local. They do not call Google.
@@ -243,7 +243,7 @@ for the complete typesetting and delivery workflow.
 The scripts plan first. A simple picture needs no separate brief file:
 
 ```bash
-python3 skills/banana/scripts/generate.py \
+python3 -I skills/banana/scripts/generate.py \
   --prompt "A quiet editorial still life" \
   --aspect-ratio 16:9 \
   --resolution 1K

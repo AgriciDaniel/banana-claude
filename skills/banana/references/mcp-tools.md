@@ -1,8 +1,8 @@
 # Banana tools
 
-The plugin starts one local server from `.mcp.json`. It has seven tools under
-the server name `banana`. The server holds the Gemini key; you never see it.
-Do not write a key into a file, a prompt, or a command.
+The plugin starts one local server from `.mcp.json`, with `python3 -I`. It has
+seven tools under the server name `banana`. The server holds the Gemini key; you
+never see it. Do not write a key into a file, a prompt, or a command.
 
 Contents: [Free tools](#free-tools) · [Paid tools](#paid-tools) ·
 [How approval works](#how-approval-works) · [What comes back](#what-comes-back) ·
