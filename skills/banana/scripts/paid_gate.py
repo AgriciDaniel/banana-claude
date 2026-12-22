@@ -63,9 +63,13 @@ def gate_request(plan: dict[str, Any]) -> dict[str, Any]:
     params["references"] = [reference["sha256"] for reference in first["references"]]
     if items:
         params["items"] = [item["plan"]["request_fingerprint"] for item in items]
+    price = f"usual price ${plan['estimated_image_output_usd']:.4f}"
+    if first["web_search"] or first["image_search"]:
+        # The gate prints "at most" with the ceiling, and Search has no ceiling.
+        price += " plus Google Search, which is not in the limit"
     return {
         "app": APP,
-        "action": f"{action}, usual price ${plan['estimated_image_output_usd']:.4f}",
+        "action": f"{action}, {price}",
         "target": PROVIDER_API_HOST,
         "items": plan["provider_attempt_count"],
         "max_cost_usd": plan["cost_ceiling_usd"],

@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nano Banana 3 (`gemini-nano-banana-3`) as the default: 1K to 8K, and PNG with a
   transparent background. A 1K picture costs the same as on Nano Banana 2.1.
 - A cost ceiling beside the usual price in every plan, and a note on what it
-  leaves out.
+  leaves out. With Google Search on, the first line of the prompt says that Search
+  is not in the limit.
 - Claude Code's permission prompt now shows the action, price, and target of a
   paid call.
 - The server answers MCP 2026-07-28 and still serves older clients.
