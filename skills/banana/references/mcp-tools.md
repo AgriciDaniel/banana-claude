@@ -103,7 +103,7 @@ Markup alone cannot receive a pixel Pass.
 |---|---|
 | `banana_generate` | One provider attempt: a new picture, a stored continuation, or one with references, Search, or video |
 | `banana_edit` | One attempt that changes a picture. Needs at least one reference |
-| `banana_portfolio_generate` | One attempt for each planned item. Some can fail while others succeed. The answer names both |
+| `banana_portfolio_generate` | One attempt for each planned item. Some can fail while others succeed. The answer names both. A set that is running cannot be stopped through the tool. With portfolio.py, Ctrl-C stops the calls that were not sent yet and lists finished, failed, and unsent items |
 
 Pass exactly the fields that were planned, plus `approval_id`. Leave
 `approval_ticket` and `you_are_approving` out. Claude Code's permission prompt

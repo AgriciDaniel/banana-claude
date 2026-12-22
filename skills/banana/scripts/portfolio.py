@@ -10,13 +10,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import suppress
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from banana_core import (
+    UNANSWERED_ATTEMPT_WARNING,
     BananaError,
     OutputPublicationCapability,
     SecretSafeArgumentParser,
@@ -44,6 +47,7 @@ from paid_gate import (
 
 MAX_MODELS = 3
 MAX_PROMPTS = 3
+EXIT_INTERRUPTED = 130
 
 
 def build_portfolio_plan(
@@ -420,8 +424,6 @@ def _execute_portfolio_with_capabilities(
     api_key: str,
 ) -> dict[str, Any]:
     worker_count = min(portfolio["workers"], portfolio["request_count"])
-    results: list[dict[str, Any]] = []
-    errors: list[dict[str, Any]] = []
 
     def run_item(
         item: dict[str, Any],
@@ -440,61 +442,85 @@ def _execute_portfolio_with_capabilities(
         result["variant_id"] = item["variant_id"]
         return result
 
-    with ThreadPoolExecutor(
+    executor = ThreadPoolExecutor(
         max_workers=worker_count, thread_name_prefix="banana-portfolio"
-    ) as executor:
-        future_map = {
-            executor.submit(run_item, item, capability, attempt_sha256): item
-            for item, capability, attempt_sha256 in zip(
-                portfolio["items"],
-                capabilities,
-                attempt_digests,
-                strict=True,
+    )
+    futures: dict[int, Future[dict[str, Any]]] = {}
+    interrupted = False
+    try:
+        for index, item in enumerate(portfolio["items"]):
+            futures[index] = executor.submit(
+                run_item, item, capabilities[index], attempt_digests[index]
             )
+        wait(futures.values())
+    except KeyboardInterrupt:
+        interrupted = True
+        executor.shutdown(wait=False, cancel_futures=True)
+        sent = [future for future in futures.values() if not future.cancelled()]
+        open_calls = sum(1 for future in sent if not future.done())
+        print(
+            f"Stopped: {portfolio['request_count'] - len(sent)} not sent. Waiting for "
+            f"{open_calls} already sent, to save what Google returns. Press Ctrl-C "
+            "again to stop waiting.",
+            file=sys.stderr,
+            flush=True,
+        )
+        with suppress(KeyboardInterrupt):
+            wait(sent)
+    else:
+        executor.shutdown()
+
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    unsent: list[dict[str, Any]] = []
+    unanswered: list[dict[str, Any]] = []
+    for index, item in enumerate(portfolio["items"]):
+        entry = {
+            "variant": item["variant"],
+            "variant_id": item["variant_id"],
+            "model": item["plan"]["model"],
         }
-        for future in as_completed(future_map):
-            item = future_map[future]
-            try:
-                results.append(future.result())
-            except BananaError as exc:
-                errors.append(
-                    {
-                        "variant": item["variant"],
-                        "variant_id": item["variant_id"],
-                        "model": item["plan"]["model"],
-                        **exc.as_dict(),
-                    }
-                )
-            except Exception:
-                errors.append(
-                    {
-                        "variant": item["variant"],
-                        "variant_id": item["variant_id"],
-                        "model": item["plan"]["model"],
-                        "error": True,
-                        "code": "unexpected_error",
-                        "message": "Unexpected portfolio worker failure.",
-                        "retryable": False,
-                    }
-                )
+        future = futures.get(index)
+        if future is None or future.cancelled():
+            unsent.append(entry)
+        elif not future.done():
+            unanswered.append({**entry, "message": UNANSWERED_ATTEMPT_WARNING})
+        elif (failure := future.exception()) is None:
+            results.append(future.result())
+        elif isinstance(failure, BananaError):
+            errors.append({**entry, **failure.as_dict()})
+        else:
+            errors.append(
+                {
+                    **entry,
+                    "error": True,
+                    "code": "unexpected_error",
+                    "message": "Unexpected portfolio worker failure.",
+                    "retryable": False,
+                }
+            )
     results.sort(key=lambda item: (item["variant"], item["plan"]["model"]))
     errors.sort(key=lambda item: (item["variant"], item["model"]))
-    return {
-        "ok": not errors,
-        "transport_ok": not errors,
+    complete = not (errors or unsent or unanswered)
+    result = {
+        "ok": complete,
+        "transport_ok": complete,
         "visual_review_status": "needs_review" if results else "not_available",
-        "partial": bool(results and errors),
+        "partial": bool(results and not complete),
         "request_fingerprint": portfolio["request_fingerprint"],
         "results": results,
         "errors": errors,
     }
+    if interrupted:
+        result.update(interrupted=True, unsent=unsent, unanswered=unanswered)
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
         description="Plan or run a bounded multi-model portfolio",
         epilog="Exit codes: 0 done, 1 error, 2 usage or some pictures failed, 3 needs approval, "
-        "4 plan unknown, expired, used or changed.",
+        "4 plan unknown, expired, used or changed, 130 stopped with Ctrl-C.",
     )
     parser.add_argument(
         "--prompt",
@@ -574,6 +600,12 @@ def main() -> int:
         for item in result["results"]:
             item.pop("image_contents", None)
         print(json.dumps(result, indent=2, ensure_ascii=False))
+        if result.get("unanswered"):
+            # Python would wait for the open calls on a normal exit.
+            sys.stdout.flush()
+            os._exit(EXIT_INTERRUPTED)
+        if result.get("interrupted"):
+            return EXIT_INTERRUPTED
         return 0 if result["ok"] else 2
     except BananaError as exc:
         print(json.dumps(exc.as_dict()), file=sys.stderr)

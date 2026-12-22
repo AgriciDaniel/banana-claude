@@ -63,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The installer keeps backups and uninstalled copies in `~/.claude/banana-backups`.
   Before, they stayed in the skills folder, and Claude Code loaded a 3.x copy that
   pays without asking. `doctor.py --move-old-copies` moves existing ones.
+- Ctrl-C in `portfolio.py` stops the calls that were not sent yet, saves what was
+  already sent, and lists finished, failed, and unsent items. Before, the whole
+  set was sent and paid.
 - A missing option is named in the error message. Its value is never shown.
 
 ### Maintenance

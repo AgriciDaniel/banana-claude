@@ -7,9 +7,12 @@ import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -571,6 +574,62 @@ class ServerTests(PaidGateTestCase):
         )
         self.assertEqual((result.returncode, result.stdout), (2, ""))
         self.assertIn("run by the Banana tool", result.stderr)
+
+
+@unittest.skipIf(os.name == "nt", "needs POSIX signals")
+class StoppedPortfolioTests(PaidGateTestCase):
+    """Ctrl-C must stop the calls that were not sent yet."""
+
+    def run_and_stop(self, *, stop_twice: bool = False) -> dict[str, Any]:
+        self.sent = 0
+        main_thread = threading.main_thread().ident
+        assert main_thread is not None
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(*_args: Any, **_kwargs: Any) -> FakeResponse:
+            self.sent += 1
+            if self.sent == 2:
+                signal.pthread_kill(main_thread, signal.SIGINT)
+                time.sleep(0.3)
+                if stop_twice:
+                    signal.pthread_kill(main_thread, signal.SIGINT)
+                    release.wait(5)
+            return FakeResponse(completed_response())
+
+        self.provider.side_effect = answer
+        plan = portfolio.build_portfolio_plan(
+            prompts=["a", "b", "c"],
+            models=["gemini-nano-banana-3", "gemini-3-pro-image"],
+            destination=self.output,
+            workers=1,
+            visual_brief=visual_brief(reference=False),
+        )
+        with contextlib.redirect_stderr(io.StringIO()) as self.stderr:
+            return portfolio.execute_portfolio(
+                portfolio=plan, approve=lambda _plan: "0" * 24
+            )
+
+    def test_ctrl_c_sends_nothing_more_and_lists_every_item(self) -> None:
+        result = self.run_and_stop()
+        self.assertEqual(self.sent, 2)
+        self.assertTrue(result["interrupted"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(result["results"]), 2)
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["unanswered"], [])
+        self.assertEqual(len(result["unsent"]), 4)
+        for item in result["results"]:
+            self.assertTrue(Path(item["artifacts"][0]["path"]).is_file())
+        self.assertIn("4 not sent", self.stderr.getvalue())
+
+    def test_second_ctrl_c_names_the_call_that_may_be_billed(self) -> None:
+        result = self.run_and_stop(stop_twice=True)
+        self.assertEqual(self.sent, 2)
+        self.assertEqual(len(result["results"]), 1)
+        self.assertEqual(len(result["unsent"]), 4)
+        self.assertEqual(len(result["unanswered"]), 1)
+        self.assertIn("may still have been billed", result["unanswered"][0]["message"])
 
 
 if __name__ == "__main__":
