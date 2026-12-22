@@ -6,6 +6,8 @@ set -euo pipefail
 SKILL_NAME="banana"
 INSTALL_VERSION="4.0.0"
 INSTALL_ROOT="${HOME}/.claude/skills"
+# Outside the skills folder: Claude Code loads every folder in there as a skill.
+BACKUP_ROOT="${HOME}/.claude/banana-backups"
 SKILL_DIR="${INSTALL_ROOT}/${SKILL_NAME}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SOURCE_DIR="${SCRIPT_DIR}/skills/${SKILL_NAME}"
@@ -106,6 +108,19 @@ verify_installed_skill() {
         "$1" "${MARKER_NAME}" "$2" "$3" "$4"
 }
 
+prepare_backup_root() {
+    if [[ ! -d "${BACKUP_ROOT}" ]]; then
+        mkdir -m 700 -- "${BACKUP_ROOT}" || return 1
+    fi
+    BACKUP_ROOT="$(python3 "${LIFECYCLE_HELPER}" canonical "${BACKUP_ROOT}")" || return 1
+    BACKUP_ROOT_IDENTITY="$(directory_identity "${BACKUP_ROOT}")"
+}
+
+# Names old copies in the skills folder and, in a terminal, offers to move them.
+offer_to_move_old_copies() {
+    python3 -B "${SOURCE_DIR}/scripts/doctor.py" --move-old-copies || true
+}
+
 mkdir -p -- "${INSTALL_ROOT}"
 if ! INSTALL_ROOT="$(python3 "${LIFECYCLE_HELPER}" canonical "${INSTALL_ROOT}")"; then
     error "The standalone install root could not be bound safely."
@@ -116,6 +131,7 @@ if ! INSTALL_ROOT_IDENTITY="$(directory_identity "${INSTALL_ROOT}")"; then
     error "The standalone install root changed before it could be used."
     exit 1
 fi
+BACKUP_ROOT_IDENTITY=""
 STAGE_SKILL=""
 STAGE_SKILL_IDENTITY=""
 STAGE_SNAPSHOT=""
@@ -169,30 +185,32 @@ trap 'exit 130' HUP INT TERM
 if [[ "${ACTION}" == "uninstall" ]]; then
     if [[ ! -e "${SKILL_DIR}" && ! -L "${SKILL_DIR}" ]]; then
         info "Standalone skill is not installed at ${SKILL_DIR}"
+        offer_to_move_old_copies
         exit 0
     fi
     if ! SKILL_IDENTITY="$(managed_skill_identity "${SKILL_DIR}")"; then
         error "Refusing to remove a directory without a valid Banana ownership marker: ${SKILL_DIR}"
         exit 1
     fi
-    if ! REMOVED_DIR="$(unique_destination \
-        "${INSTALL_ROOT}" "${SKILL_NAME}.removed" \
-        "${INSTALL_ROOT_IDENTITY}")"; then
+    if ! prepare_backup_root || ! REMOVED_DIR="$(unique_destination \
+        "${BACKUP_ROOT}" "${SKILL_NAME}.removed" \
+        "${BACKUP_ROOT_IDENTITY}")"; then
         error "A unique uninstall recovery path could not be reserved safely."
         exit 1
     fi
     if ! move_verified_managed_skill \
         "${SKILL_DIR}" "${REMOVED_DIR}" "${SKILL_IDENTITY}" \
-        "${INSTALL_ROOT_IDENTITY}" "${INSTALL_ROOT_IDENTITY}"; then
+        "${INSTALL_ROOT_IDENTITY}" "${BACKUP_ROOT_IDENTITY}"; then
         if [[ -e "${REMOVED_DIR}" || -L "${REMOVED_DIR}" ]]; then
             error "Uninstall failed; inspect the recovery candidate at ${REMOVED_DIR} before retrying."
         else
-            error "The managed skill changed during uninstall. No removal was accepted."
+            error "The managed skill changed during uninstall, or ${BACKUP_ROOT} is on another file system. No removal was accepted."
         fi
         exit 1
     fi
     info "Moved the standalone skill to ${REMOVED_DIR}"
     info "Local data under ${HOME}/.banana was preserved. Remove it manually if desired."
+    offer_to_move_old_copies
     exit 0
 fi
 
@@ -226,17 +244,17 @@ if [[ -e "${SKILL_DIR}" || -L "${SKILL_DIR}" ]]; then
         error "Refusing to overwrite a skill without a valid Banana ownership marker at ${SKILL_DIR}"
         exit 1
     fi
-    if ! BACKUP_DIR="$(unique_destination \
-        "${INSTALL_ROOT}" "${SKILL_NAME}.backup" \
-        "${INSTALL_ROOT_IDENTITY}")"; then
+    if ! prepare_backup_root || ! BACKUP_DIR="$(unique_destination \
+        "${BACKUP_ROOT}" "${SKILL_NAME}.backup" \
+        "${BACKUP_ROOT_IDENTITY}")"; then
         error "A unique backup path could not be reserved safely."
         exit 1
     fi
     BACKUP_IDENTITY="${SKILL_IDENTITY}"
     if ! move_verified_managed_skill \
         "${SKILL_DIR}" "${BACKUP_DIR}" "${BACKUP_IDENTITY}" \
-        "${INSTALL_ROOT_IDENTITY}" "${INSTALL_ROOT_IDENTITY}"; then
-        error "The managed skill changed before backup. No replacement was accepted."
+        "${INSTALL_ROOT_IDENTITY}" "${BACKUP_ROOT_IDENTITY}"; then
+        error "The managed skill changed before backup, or ${BACKUP_ROOT} is on another file system. No replacement was accepted."
         exit 1
     fi
     info "Previous managed install backed up to ${BACKUP_DIR}"
@@ -271,3 +289,4 @@ INSTALL_COMPLETE=1
 info "Installed the standalone /banana skill at ${SKILL_DIR}"
 info "Set GEMINI_API_KEY in the launching environment before paid execution."
 info "For secure key storage and the bundled MCP tools, use the Claude Code plugin install instead."
+offer_to_move_old_copies

@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File handling on Windows: files are closed before they are renamed and opened
   in binary mode. Idea and report by @NewGothic (#34, #35). Making pictures on
   native Windows is still not supported; use WSL.
+- The installer keeps backups and uninstalled copies in `~/.claude/banana-backups`.
+  Before, they stayed in the skills folder, and Claude Code loaded a 3.x copy that
+  pays without asking. `doctor.py --move-old-copies` moves existing ones.
 - A missing option is named in the error message. Its value is never shown.
 
 ### Maintenance

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Read-only installation and configuration checks for Banana Claude."""
+"""Installation and configuration checks for Banana Claude.
+
+Read-only, except --move-old-copies, which asks in the person's own terminal.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,6 +30,84 @@ PLUGIN_MANIFEST = PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
 MCP_CONFIG = PLUGIN_ROOT / ".mcp.json"
 STANDALONE_MARKER = SKILL_DIR / ".banana-claude-install.json"
 PLUGIN_USER_CONFIG_ENV = "CLAUDE_PLUGIN_OPTION_GOOGLE_AI_API_KEY"
+
+
+# Earlier installers left these in the skills folder, where Claude Code loads them.
+# A 3.x copy pays without a person's approval.
+OLD_COPY_PREFIXES = ("banana.backup-", "banana.removed-")
+EXIT_NOT_APPROVED = 3
+
+
+def _skills_folder() -> Path:
+    return Path.home() / ".claude" / "skills"
+
+
+def old_copies() -> list[Path]:
+    """Backups and removed copies that Claude Code still loads as skills."""
+    folder = _skills_folder()
+    return sorted(
+        path.parent
+        for path in folder.glob("*/SKILL.md")
+        if path.parent.name.startswith(OLD_COPY_PREFIXES)
+    )
+
+
+def _outdated_standalone() -> Path | None:
+    """The active standalone skill, when it is older than the approval gate."""
+    skill = _skills_folder() / "banana"
+    try:
+        marker = json.loads(
+            (skill / STANDALONE_MARKER.name).read_text(encoding="utf-8")
+        )
+        old = int(str(marker["version"]).split(".")[0]) < 4
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return skill if old else None
+
+
+def move_command() -> str:
+    return f"python3 {shlex.quote(os.path.abspath(__file__))} --move-old-copies"
+
+
+def move_old_copies() -> int:
+    """Name the old copies, and move them out after a typed yes. Nothing is deleted."""
+    copies = old_copies()
+    if not copies:
+        return 0
+    target = Path.home() / ".claude" / "banana-backups"
+    print("Claude Code still loads these old Banana copies as skills:")
+    for copy in copies:
+        print(f"  {copy}")
+    print("A 3.x copy can make paid calls without asking you.")
+    in_terminal = sys.stdin.isatty() and sys.stdout.isatty()
+    if os.environ.get("CLAUDE_CODE_CHILD_SESSION") or not in_terminal:
+        print(f"To move them to {target}, run this in your own terminal window:")
+        print(f"  {move_command()}")
+        return EXIT_NOT_APPROVED
+    print(f"\nTo move them to {target}, type 'move' and press enter.")
+    print("Anything else leaves them where they are.")
+    try:
+        answer = input("> ").strip()
+    except (EOFError, KeyboardInterrupt):
+        answer = ""
+    if answer != "move":
+        print("Nothing was moved.")
+        return EXIT_NOT_APPROVED
+    failed = False
+    for copy in copies:
+        try:
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            destination = target / copy.name
+            number = 1
+            while os.path.lexists(destination):
+                number += 1
+                destination = target / f"{copy.name}-{number}"
+            copy.rename(destination)
+            print(f"Moved to {destination}")
+        except OSError as exc:
+            failed = True
+            print(f"Not moved: {copy} ({exc.strerror}). Move it by hand.")
+    return 1 if failed else 0
 
 
 def _check(name: str, passed: bool | None, detail: str) -> dict[str, Any]:
@@ -115,6 +197,24 @@ def run_checks() -> list[dict[str, Any]]:
             )
         )
 
+    copies = old_copies()
+    outdated = _outdated_standalone()
+    problems = [f"{path} is still loaded as a skill" for path in copies]
+    if copies:
+        problems.append(f"run in your own terminal window: {move_command()}")
+    if outdated:
+        problems.append(
+            f"{outdated} is older than 4.0.0 and can pay without asking you: upgrade or "
+            "remove it with ./install.sh or ./install.sh --uninstall of this version"
+        )
+    checks.append(
+        _check(
+            "old_skill_copies",
+            not problems,
+            "; ".join(problems) or "no old Banana copy is loaded as a skill",
+        )
+    )
+
     has_key: bool | None
     if plugin_mode and PLUGIN_USER_CONFIG_ENV not in os.environ:
         has_key = None
@@ -155,10 +255,15 @@ def run_checks() -> list[dict[str, Any]]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
-        description="Read-only Banana Claude diagnostics",
-        epilog="Exit codes: 0 ready, 1 not ready, 2 usage. Never needs approval (3).",
+        description="Banana Claude diagnostics",
+        epilog="Exit codes: 0 ready, 1 not ready, 2 usage, 3 old copies not moved.",
     )
     parser.add_argument("--json", action="store_true")
+    parser.add_argument(
+        "--move-old-copies",
+        action="store_true",
+        help="offer to move old Banana copies out of the skills folder",
+    )
     return parser
 
 
@@ -167,6 +272,8 @@ def main() -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
+    if args.move_old_copies:
+        return move_old_copies()
     checks = run_checks()
     passed = sum(1 for item in checks if item["passed"])
     not_checked = sum(1 for item in checks if item["passed"] is None)

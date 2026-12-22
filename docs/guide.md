@@ -72,8 +72,11 @@ cd banana-claude
 ```
 
 Inspect the installer before running it. It refuses to overwrite an unowned
-skill, backs up a previous managed install, and moves an uninstall to a
-recoverable directory.
+skill. A previous managed install and an uninstalled one move to
+`~/.claude/banana-backups`, outside the skills folder, so Claude Code no longer
+loads them. Earlier installers left such copies inside `~/.claude/skills`. The
+installer and `doctor.py` name them, and `doctor.py --move-old-copies` moves them
+after you type `move` in your own terminal window.
 
 Standalone paid execution reads only `GEMINI_API_KEY`. Configure it through your
 normal secret manager. Banana Claude deliberately ignores generic Google key

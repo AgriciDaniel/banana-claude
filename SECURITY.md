@@ -272,6 +272,10 @@ marker only when it is valid JSON with `name` equal to `banana-claude` and a
 non-empty string `version`. This prevents accidental overwrite or removal of an
 unrelated directory. It is not an authentication or integrity mechanism, so
 inspect the installed source when trust matters.
+Backups and uninstalled copies go to `~/.claude/banana-backups`. Up to 3.1.0 they
+stayed in `~/.claude/skills`, where Claude Code loads them, and a 3.x copy pays
+without a person's approval. The installer and `doctor.py` name such copies and
+move them only after a typed yes in a terminal.
 Backup and uninstall operations hold the reviewed directory and both parents,
 verify that their public paths retain the captured identities, and use an
 atomic no-replace rename. Installation creates its stage on the destination
