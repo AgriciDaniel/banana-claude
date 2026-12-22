@@ -28,7 +28,7 @@ They live under $BANANA_HOME/presets, defaulting to ~/.banana/presets.
         }
       ],
       "anti_references": ["generic glossy technology pedestal"],
-      "default_model": "gemini-nano-banana-2.1",
+      "default_model": "gemini-nano-banana-3",
       "default_aspect_ratio": "16:9",
       "default_image_size": "1K"
     }
@@ -89,12 +89,14 @@ banana_plan, an execution tool, or a provider request. The user accepts or
 corrects the merged creative and brand brief separately from approving spend
 and data transfer.
 
-## Working-directory-independent commands
+## Commands
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" list
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" show quiet-precision
+SCRIPTS stands for the scripts folder named in SKILL.md. Use its full path.
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" create quiet-precision \
+    python3 "SCRIPTS/presets.py" list
+    python3 "SCRIPTS/presets.py" show quiet-precision
+
+    python3 "SCRIPTS/presets.py" create quiet-precision \
       --description "Restrained product and editorial system" \
       --visual-thesis "Calm engineered objects in lived-in spaces" \
       --signature-element "One narrow stripe of directional light" \
@@ -103,15 +105,26 @@ and data transfer.
       --freedom "surface texture" \
       --reference '{"path":"/approved/logo-primary.png","role":"object","purpose":"approved logo geometry","subject_id":"primary-logo"}'
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" create quiet-precision --force \
+    python3 "SCRIPTS/presets.py" create quiet-precision --force \
       --visual-thesis "Updated approved direction"
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" delete quiet-precision --confirm
+    python3 "SCRIPTS/presets.py" delete quiet-precision
 
-Each --reference value is one JSON object and can be repeated. --force is
-required to replace an existing preset. Delete requires --confirm. Confirmed
-delete is a recoverable removal, not byte erasure: the exact preset inode moves
-by atomic no-replace rename to a unique private
+Each --reference value is one JSON object and can be repeated. `show` adds the
+file's path as `source` and `"untrusted": true` to its output. Neither is stored
+in the preset file.
+
+Three commands change or remove saved work, so a person has to approve them:
+delete, migrate-v1, and create --force when the preset exists. Run the command.
+It changes nothing, prints a plan with a `plan_id`, and exits 3. Show the person
+the plan, then run the command it prints, alone and unchanged. If that is
+refused, stop and give the person the `approve` command from the plan for their
+own terminal window. A plan runs once, within 15 minutes. If the preset changed
+after the plan was made, the plan is refused and you need a new one.
+
+create --force keeps no backup of the old preset. Without --force, create never
+replaces one. Delete is a recoverable removal, not byte erasure: the exact
+preset inode moves by atomic no-replace rename to a unique private
 `$BANANA_HOME/backups/deleted-presets` path. The command reports that path and
 `byte_erasure_performed: false`. Unsupported hosts fail closed, and a source or
 destination race retains every observed entry for identity-based recovery.
@@ -120,11 +133,10 @@ destination race retains every observed entry for identity-based recovery.
 
 Version 1.4.1 presets are unversioned and use `colors`, `style`, `lighting`,
 `mood`, `default_ratio`, and `default_resolution`. Normal version-3 loading
-rejects that structure. Preview one exact migration at a time:
+rejects that structure. Preview one exact migration at a time, then run it:
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" migrate-v1 quiet-precision --dry-run
-    python3 "$CLAUDE_SKILL_DIR/scripts/presets.py" migrate-v1 quiet-precision \
-      --confirm FINGERPRINT_FROM_DRY_RUN
+    python3 "SCRIPTS/presets.py" migrate-v1 quiet-precision --dry-run
+    python3 "SCRIPTS/presets.py" migrate-v1 quiet-precision
 
 The dry run is read-only and prints the complete schema-2 proposal, mapping
 disclosure, `requires_review: true`, and a fingerprint bound to the source
@@ -137,13 +149,14 @@ bytes and proposal. The deterministic mapping is:
 - `default_ratio` to `default_aspect_ratio`;
 - `default_resolution` to `default_image_size`.
 
-Fields that did not exist in 1.4.1 remain empty. Confirmation rereads the
+Fields that did not exist in 1.4.1 remain empty. The approved run rereads the
 source, rejects a changed fingerprint, writes an exclusive timestamped
 byte-for-byte backup under `$BANANA_HOME/backups/presets`, revalidates the
 claimed source, then installs the exact reviewed proposal only if the active
 path remains free. A concurrent legacy write remains active or in that backup
 instead of being overwritten. Directly inspect the proposed style, lighting,
-and mood mapping before confirmation. Migration performs no provider request.
+and mood mapping before you ask for approval. Migration performs no provider
+request.
 On a failure after claim, recovery never overwrites a competing active entry.
 For a catchable `KeyboardInterrupt` or `SystemExit` before publication, Banana
 may atomically publish an independently verified `0600`, single-link copy of the
@@ -158,7 +171,7 @@ strictly named, matching migration backup, load, list, and creation for that
 name fail with `preset_migration_recovery_required`. The guard does not open,
 select, move, delete, or restore a backup. Unrelated active preset names remain
 usable.
-On POSIX, confirmation holds the source and backup parents through
+On POSIX, the approved run holds the source and backup parents through
 descriptor-relative claim, backup permission change, bounded reread, exclusive
 publication, and final verification. It rejects a changed parent identity or a
 multiply linked source before redirected writes or chmod. Preset, lock, and

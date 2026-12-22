@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tests._support import PNG_1X1, run_python
 
+import approval_gate
 import banana_core
 from banana_core import BananaError
 from typeset import (
@@ -26,6 +27,12 @@ from typeset import (
 
 
 class TypesetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
     def test_text_file_must_be_a_regular_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Validate a CSV and produce a costed variation plan.
+"""Check a CSV of image variations and estimate their cost.
 
-This utility does not submit a Gemini Batch API job and never calls a network.
-Google's true Batch API is asynchronous and uses generateContent jobs.
+This script only plans and estimates. It never calls a network, and nothing runs
+its output: each row still needs its own plan and approval.
 """
 
 from __future__ import annotations
@@ -29,23 +29,47 @@ from banana_core import (
 
 HARD_MAX_ROWS = 100
 MAX_CSV_BYTES = 5 * 1024 * 1024
+MAX_SHOWN_ERRORS = 20
+
+
+class _RemovedProviderBatch(argparse.Action):
+    """Refuse the old --provider-batch and say why it is gone."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.exit(
+            2,
+            f"{parser.prog}: error: --provider-batch was removed in version 4.0.0, "
+            "because Banana cannot submit a Google Batch job. Run the same command "
+            "without it to estimate the standard price.\n",
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = SecretSafeArgumentParser(description="Validate a CSV image variation plan")
+    parser = SecretSafeArgumentParser(
+        description="Check a CSV of image variations and estimate their cost. "
+        "Only plans and estimates: nothing is sent.",
+        epilog="Exit codes: 0 done, 1 error, 2 usage. Never needs approval (3).",
+    )
     parser.add_argument("--csv", required=True)
     parser.add_argument(
         "--max-count", type=int, default=20, help="Accepted row ceiling, maximum 100"
     )
     parser.add_argument(
         "--provider-batch",
-        action="store_true",
-        help="Estimate Google's asynchronous Batch pricing",
+        nargs=0,
+        action=_RemovedProviderBatch,
+        help=argparse.SUPPRESS,
     )
     return parser
 
 
-def plan_csv(path: Path, *, max_count: int, provider_batch: bool) -> dict[str, Any]:
+def plan_csv(path: Path, *, max_count: int) -> dict[str, Any]:
     if max_count < 1 or max_count > HARD_MAX_ROWS:
         raise BananaError(
             "invalid_max_count", f"--max-count must be between 1 and {HARD_MAX_ROWS}."
@@ -77,7 +101,7 @@ def plan_csv(path: Path, *, max_count: int, provider_batch: bool) -> dict[str, A
                     )
                     continue
                 prompt = (row.get("prompt") or "").strip()
-                model = (row.get("model") or "gemini-nano-banana-2.1").strip()
+                model = (row.get("model") or "").strip()
                 ratio = (row.get("ratio") or "1:1").strip()
                 requested_size = (row.get("resolution") or "auto").strip()
                 preset = (row.get("preset") or "").strip()
@@ -96,10 +120,10 @@ def plan_csv(path: Path, *, max_count: int, provider_batch: bool) -> dict[str, A
                         max_length=MAX_PROMPT_CHARS,
                         multiline=True,
                     )
-                    selected, info = get_model(model)
+                    selected, info = get_model(model or None)
                     size = normalize_image_size(requested_size, info)
                     ratio = validate_aspect_ratio(ratio, info)
-                    cost = estimate_image_cost(selected, size, batch=provider_batch)
+                    cost = estimate_image_cost(selected, size)
                 except BananaError as exc:
                     errors.append(f"Line {line_number}: {exc.message}")
                     continue
@@ -119,12 +143,15 @@ def plan_csv(path: Path, *, max_count: int, provider_batch: bool) -> dict[str, A
         raise BananaError("csv_parse_error", f"Could not parse CSV: {exc}") from exc
 
     if errors:
-        raise BananaError("csv_validation_failed", "; ".join(errors[:20]))
+        shown = errors[:MAX_SHOWN_ERRORS]
+        if len(errors) > len(shown):
+            shown.append(f"and {len(errors) - len(shown)} more errors")
+        raise BananaError("csv_validation_failed", "; ".join(shown))
     return {
         "network_called": False,
         "kind": "variation_plan",
-        "provider_batch": provider_batch,
         "execution": "not_submitted",
+        "note": "Plan and estimate only. Each row still needs its own plan and approval.",
         "rows": rows,
         "total_count": len(rows),
         "estimated_image_output_usd": round(
@@ -142,12 +169,14 @@ def plan_csv(path: Path, *, max_count: int, provider_batch: bool) -> dict[str, A
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     try:
         result = plan_csv(
             Path(args.csv).expanduser().resolve(),
             max_count=args.max_count,
-            provider_batch=args.provider_batch,
         )
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0

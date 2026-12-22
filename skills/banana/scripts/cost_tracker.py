@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, NoReturn, cast
 
+import approval_gate
 from banana_core import (
     BananaError,
     SecretSafeArgumentParser,
@@ -2133,6 +2134,7 @@ def _migrate_confirmed_with_descriptors(
     *,
     state_directory_descriptor: int | None,
     lock_descriptor: int,
+    plan_id: str | None = None,
 ) -> tuple[Path, dict[str, Any], str]:
     try:
         source_directory_descriptor = _open_secure_directory(path.parent)
@@ -2183,10 +2185,25 @@ def _migrate_confirmed_with_descriptors(
         if not hmac.compare_digest(confirmation, fingerprint):
             raise BananaError(
                 "migration_confirmation_mismatch",
-                "Migration confirmation does not match the current legacy ledger and exact proposal. Run migrate-v1 --dry-run again.",
+                "The legacy ledger changed while the migration was prepared. Run migrate-v1 again.",
             )
 
         backup_directory = path.parent / "backups"
+        summary = cast(dict[str, Any], proposal["summary"])
+        approval_gate.gate_or_exit(
+            plan_id,
+            app="banana-claude",
+            action="convert the version 1.4.1 cost ledger to the current format",
+            target=str(path),
+            items=1,
+            max_cost_usd="0",
+            details=[
+                f"replaces the ledger with {summary['entry_count']} converted entries, without their prompt texts",
+                f"moves the original file, prompt texts included, to {backup_directory}",
+            ],
+            params={"migration_fingerprint": fingerprint},
+            inputs={"ledger": raw},
+        )
         if not _directory_path_matches_fd(
             path.parent,
             source_directory_descriptor,
@@ -3177,13 +3194,17 @@ def cmd_migrate_v1(args: argparse.Namespace) -> None:
         )
         return
 
-    confirmation = cast(str, args.confirm)
+    confirmation = cast(
+        str,
+        _migration_proposal(_read_ledger_bytes(path), path)["migration_fingerprint"],
+    )
     with ledger_lock() as (directory_descriptor, lock_descriptor):
         backup, proposal, fingerprint = _migrate_confirmed_with_descriptors(
             path,
             confirmation,
             state_directory_descriptor=directory_descriptor,
             lock_descriptor=lock_descriptor,
+            plan_id=args.plan,
         )
         converted = cast(dict[str, Any], proposal["proposed_ledger"])
 
@@ -3213,24 +3234,91 @@ def cmd_migrate_v1(args: argparse.Namespace) -> None:
     )
 
 
-def cmd_reset(args: argparse.Namespace) -> None:
-    if not args.confirm:
-        raise BananaError(
-            "confirmation_required", "Pass --confirm to reset the cost ledger."
+def _backup_ledger(
+    raw: bytes, backup_directory: Path, directory_descriptor: int | None
+) -> Path:
+    """Write a private copy of the ledger beside the migration backups."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup_path = (
+        backup_directory / f"costs.reset-{timestamp}-{os.urandom(8).hex()}.json"
+    )
+    if directory_descriptor is None:
+        _secure_directory(backup_directory)
+        _atomic_write(backup_path, raw, replace=False)
+        return backup_path
+    backup_descriptor = _open_private_child_directory_at(
+        directory_descriptor, backup_directory.name, backup_directory
+    )
+    try:
+        _atomic_write_at(
+            backup_descriptor,
+            backup_path.name,
+            raw,
+            replace=False,
+            expected_directory=backup_directory,
         )
+    finally:
+        os.close(backup_descriptor)
+    return backup_path
+
+
+def cmd_reset(args: argparse.Namespace) -> None:
+    path = ledger_path()
+    backup_directory = path.parent / "backups"
     with ledger_lock() as (directory_descriptor, lock_descriptor):
         ledger_identity = _ledger_identity(directory_descriptor)
+        if ledger_identity is None:
+            # Also refuses when an interrupted migration left the only copy.
+            load_ledger(directory_descriptor, lock_descriptor=lock_descriptor)
+            print(f"There is no cost ledger at {path}. Nothing was changed.")
+            return
+        raw = _read_ledger_bytes(path, directory_descriptor, require_single_link=True)
+        approval_gate.gate_or_exit(
+            args.plan,
+            app="banana-claude",
+            action="empty the cost ledger",
+            target=str(path),
+            items=1,
+            max_cost_usd="0",
+            details=[
+                f"removes all recorded images and costs ({len(raw)} bytes)",
+                f"first copies the ledger to {backup_directory}",
+            ],
+            inputs={"ledger": raw},
+        )
+        backup_path = _backup_ledger(raw, backup_directory, directory_descriptor)
         save_ledger(
             empty_ledger(),
             directory_descriptor=directory_descriptor,
             lock_descriptor=lock_descriptor,
             expected_ledger_identity=ledger_identity,
         )
-    print("Cost ledger reset.")
+    print(f"Cost ledger reset. Backup of the old ledger: {backup_path}")
+
+
+class _RemovedConfirm(argparse.Action):
+    """Refuse the old --confirm and name the new way, without echoing its value."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.exit(
+            2,
+            f"{parser.prog}: error: --confirm was removed in version 4.0.0. Nothing "
+            "was changed. Run the same command without --confirm: it prints a plan, "
+            "and a person approves that plan.\n",
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = SecretSafeArgumentParser(description="Banana Claude private cost ledger")
+    parser = SecretSafeArgumentParser(
+        description="Banana Claude private cost ledger",
+        epilog="Exit codes: 0 done, 1 error, 2 usage, 3 needs approval, 4 plan not valid.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     log_parser = sub.add_parser("log", help="Log completed image output")
@@ -3253,28 +3341,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     migration_parser = sub.add_parser(
         "migrate-v1",
-        help="Review or confirm migration of an exact unversioned Banana Claude 1.4.1 ledger",
+        help="Review or run the migration of an exact unversioned Banana Claude 1.4.1 ledger",
     )
-    migration_confirmation = migration_parser.add_mutually_exclusive_group(
-        required=True
-    )
-    migration_confirmation.add_argument(
+    migration_parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print the exact redacted proposal and fingerprint without writing",
     )
-    migration_confirmation.add_argument(
-        "--confirm",
-        metavar="FINGERPRINT",
-        help="Migrate only if this fingerprint matches the current bytes and proposal",
+    approval_gate.add_plan_argument(migration_parser)
+    migration_parser.add_argument(
+        "--confirm", nargs="?", action=_RemovedConfirm, help=argparse.SUPPRESS
     )
 
-    reset_parser = sub.add_parser("reset", help="Reset the ledger")
-    reset_parser.add_argument("--confirm", action="store_true")
+    reset_parser = sub.add_parser("reset", help="Back up and empty the ledger")
+    approval_gate.add_plan_argument(reset_parser)
+    reset_parser.add_argument(
+        "--confirm", nargs="?", action=_RemovedConfirm, help=argparse.SUPPRESS
+    )
     return parser
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     commands = {
         "log": cmd_log,

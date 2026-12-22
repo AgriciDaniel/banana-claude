@@ -28,8 +28,10 @@ STANDALONE_MARKER = SKILL_DIR / ".banana-claude-install.json"
 PLUGIN_USER_CONFIG_ENV = "CLAUDE_PLUGIN_OPTION_GOOGLE_AI_API_KEY"
 
 
-def _check(name: str, passed: bool, detail: str) -> dict[str, Any]:
-    return {"name": name, "passed": bool(passed), "detail": detail}
+def _check(name: str, passed: bool | None, detail: str) -> dict[str, Any]:
+    """One result. `passed` is None when this process cannot do the check."""
+    status = "not_checked" if passed is None else "pass" if passed else "fail"
+    return {"name": name, "status": status, "passed": passed, "detail": detail}
 
 
 def _nearest_existing_path(path: Path) -> Path:
@@ -75,17 +77,15 @@ def run_checks() -> list[dict[str, Any]]:
     ]
     try:
         catalog = load_catalog()
-        schema_ok = bool(catalog.get("models")) and set(
-            catalog.get("api_profiles", {})
-        ) == {
-            "interactions",
-            "generate_content",
-        }
+        profiles = catalog.get("api_profiles", {})
+        schema_ok = bool(catalog["models"]) and all(
+            model.get("api_surface") in profiles for model in catalog["models"].values()
+        )
         checks.append(
             _check(
                 "catalog_schema",
                 schema_ok,
-                f"{len(catalog.get('models', {}))} models, 2 API surfaces",
+                f"{len(catalog['models'])} models",
             )
         )
     except BananaError as exc:
@@ -115,12 +115,20 @@ def run_checks() -> list[dict[str, Any]]:
             )
         )
 
-    if plugin_mode:
-        has_key = bool(os.environ.get(PLUGIN_USER_CONFIG_ENV, "").strip())
+    has_key: bool | None
+    if plugin_mode and PLUGIN_USER_CONFIG_ENV not in os.environ:
+        has_key = None
+        key_detail = (
+            "Claude Code gives the plugin's key only to its MCP server and hooks, so "
+            "this script cannot see it. Look at the plugin's settings under /plugin "
+            "in Claude Code"
+        )
+    elif plugin_mode:
+        has_key = bool(os.environ[PLUGIN_USER_CONFIG_ENV].strip())
         key_detail = (
             "Claude plugin userConfig export is present"
             if has_key
-            else "Claude plugin userConfig export is not present in this process"
+            else "Claude plugin userConfig export is empty"
         )
     else:
         has_key = bool(os.environ.get("GEMINI_API_KEY", "").strip())
@@ -146,19 +154,28 @@ def run_checks() -> list[dict[str, Any]]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = SecretSafeArgumentParser(description="Read-only Banana Claude diagnostics")
+    parser = SecretSafeArgumentParser(
+        description="Read-only Banana Claude diagnostics",
+        epilog="Exit codes: 0 ready, 1 not ready, 2 usage. Never needs approval (3).",
+    )
     parser.add_argument("--json", action="store_true")
     return parser
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     checks = run_checks()
     passed = sum(1 for item in checks if item["passed"])
+    not_checked = sum(1 for item in checks if item["passed"] is None)
+    total = len(checks) - not_checked
     result = {
         "passed": passed,
-        "total": len(checks),
-        "ready": passed == len(checks),
+        "total": total,
+        "not_checked": not_checked,
+        "ready": passed == total,
         "checks": checks,
     }
     if args.json:
@@ -166,9 +183,10 @@ def main() -> int:
     else:
         print("Banana Claude doctor")
         for item in checks:
-            status = "PASS" if item["passed"] else "FAIL"
+            status = item["status"].replace("_", " ").upper()
             print(f"[{status}] {item['name']}: {item['detail']}")
-        print(f"Result: {passed}/{len(checks)} checks passed")
+        unchecked = f", {not_checked} not checked" if not_checked else ""
+        print(f"Result: {passed}/{total} checks passed{unchecked}")
     return 0 if result["ready"] else 1
 
 

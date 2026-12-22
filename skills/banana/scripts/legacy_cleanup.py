@@ -912,7 +912,7 @@ def _proposed_actions(inspection: Inspection) -> list[dict[str, Any]]:
             {
                 "action": "remove_legacy_mcp_server",
                 "target": str(inspection.settings.path),
-                "backup": "unique private sibling backup created at confirmation",
+                "backup": "unique private sibling backup created when the cleanup runs",
                 "preserves_unrelated_settings": True,
             }
         )
@@ -922,7 +922,7 @@ def _proposed_actions(inspection: Inspection) -> list[dict[str, Any]]:
                 "action": "move_legacy_skill",
                 "layout": item.layout,
                 "target": str(item.path),
-                "backup": "unique private sibling backup created at confirmation",
+                "backup": "unique private sibling backup created when the cleanup runs",
             }
         )
     return actions
@@ -2472,6 +2472,8 @@ def _remediate_posix(
 def remediate_confirmed(
     inspection: Inspection,
     confirmation: str,
+    *,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     _require_remediable(inspection)
     if inspection.clean:
@@ -2492,7 +2494,7 @@ def remediate_confirmed(
     if not hmac.compare_digest(confirmation, fingerprint):
         raise CleanupError(
             "cleanup_confirmation_mismatch",
-            "Confirmation does not match the current safe cleanup plan. Run remediate --dry-run again.",
+            "The legacy install changed while the cleanup was prepared. Run remediate again.",
         )
     current = inspect_state()
     _require_remediable(current)
@@ -2507,6 +2509,33 @@ def remediate_confirmed(
             "secure_remediation_unavailable",
             "This platform cannot provide the descriptor-relative operations required for safe remediation.",
         )
+    # Imported here because doctor.py uses this module only to look.
+    import approval_gate
+
+    details = []
+    if current.settings.legacy_server_detected:
+        details.append(
+            f"removes the MCP server {LEGACY_MCP_NAME} from {current.settings.path}, "
+            "after a private backup beside it"
+        )
+    details.extend(
+        f"moves the old skill {item.path} to a private backup folder beside it"
+        for item in current.legacy_skills
+    )
+    approval_gate.gate_or_exit(
+        plan_id,
+        app="banana-claude",
+        action="clean up an old Banana Claude install",
+        target=str(current.claude_directory),
+        items=len(details),
+        max_cost_usd="0",
+        details=details,
+        params={"fingerprint": current_fingerprint},
+        inputs={
+            "settings": current.settings.raw or b"",
+            **{item.name: item.tree_digest or "" for item in current.legacy_skills},
+        },
+    )
     backups = _remediate_posix(current, current_fingerprint)
     result = {
         "schema_version": 1,
@@ -2572,9 +2601,28 @@ def _print_text_result(result: dict[str, Any]) -> None:
         print("Credential rotation or revocation is still required.")
 
 
+class _RemovedConfirm(argparse.Action):
+    """Refuse the old --confirm and name the new way, without echoing its value."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.exit(
+            2,
+            f"{parser.prog}: error: --confirm was removed in version 4.0.0. Nothing "
+            "was changed. Run the same command without --confirm: it prints a plan, "
+            "and a person approves that plan.\n",
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
-        description="Inspect and explicitly retire legacy public Banana Claude installs"
+        description="Inspect and explicitly retire legacy public Banana Claude installs",
+        epilog="Exit codes: 0 done, 1 error, 2 usage, 3 needs approval, 4 plan not valid.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
     scan = subparsers.add_parser("scan", help="Read-only legacy installation scan")
@@ -2582,11 +2630,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     remediate = subparsers.add_parser(
         "remediate",
-        help="Review or fingerprint-confirm a backup-first cleanup",
+        help="Review or run a backup-first cleanup",
     )
-    action = remediate.add_mutually_exclusive_group(required=True)
-    action.add_argument("--dry-run", action="store_true")
-    action.add_argument("--confirm", metavar="FINGERPRINT")
+    remediate.add_argument(
+        "--dry-run", action="store_true", help="Only print the proposed actions"
+    )
+    remediate.add_argument(
+        "--plan",
+        metavar="ID",
+        help="Approved plan id; without it the command only makes a plan",
+    )
+    remediate.add_argument(
+        "--confirm", nargs="?", action=_RemovedConfirm, help=argparse.SUPPRESS
+    )
     remediate.add_argument("--json", action="store_true")
     return parser
 
@@ -2597,6 +2653,9 @@ def _fail(error: CleanupError) -> NoReturn:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     try:
         inspection = inspect_state()
@@ -2614,7 +2673,9 @@ def main() -> int:
             else:
                 _print_text_dry_run(result)
             return 0
-        result = remediate_confirmed(inspection, cast(str, args.confirm))
+        result = remediate_confirmed(
+            inspection, _fingerprint(inspection), plan_id=args.plan
+        )
         if args.json:
             print(json.dumps(result, indent=2, ensure_ascii=False))
         else:

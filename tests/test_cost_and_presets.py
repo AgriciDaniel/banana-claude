@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from tests._support import PNG_1X1, run_python
 
+import approval_gate
 import cost_tracker
 import presets
 from banana_core import (
@@ -33,6 +34,8 @@ from cost_tracker import (
 )
 from portfolio import build_portfolio_plan, public_portfolio_plan
 from presets import load_preset, presets_directory, validate_preset
+
+from tests.test_local_scripts import run_approved
 
 
 def reference_authority() -> dict[str, str]:
@@ -601,16 +604,14 @@ class CostLedgerTests(unittest.TestCase):
             self.assertNotIn("interaction_id", entry)
             self.assertEqual(entry["interaction_id_sha256"], expected_digest)
 
-    def test_reset_requires_explicit_confirmation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            result = run_python(
-                "cost_tracker.py", "reset", env={"BANANA_HOME": directory}
-            )
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("confirmation_required", result.stderr)
-
 
 class PresetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     @staticmethod
     def valid_preset() -> dict[str, object]:
         return {
@@ -690,7 +691,7 @@ class PresetTests(unittest.TestCase):
                     ("list",),
                     ("show", "studio"),
                     ("create", "new-preset"),
-                    ("delete", "studio", "--confirm"),
+                    ("delete", "studio"),
                 )
                 for command in commands:
                     with self.subTest(layout=layout, command=command[0]):
@@ -743,7 +744,7 @@ class PresetTests(unittest.TestCase):
             refused = run_python("presets.py", *common, env={"BANANA_HOME": directory})
             self.assertEqual(refused.returncode, 1)
             self.assertIn("preset_exists", refused.stderr)
-            replaced = run_python(
+            replaced = run_approved(
                 "presets.py", *common, "--force", env={"BANANA_HOME": directory}
             )
             self.assertEqual(replaced.returncode, 0, replaced.stderr)
@@ -915,7 +916,7 @@ class PresetTests(unittest.TestCase):
             self.assertEqual(rejected.returncode, 1)
             self.assertIn("invalid_preset", rejected.stderr)
 
-    def test_delete_requires_confirmation(self) -> None:
+    def test_delete_requires_approval(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             created = run_python(
                 "presets.py", "create", "studio", env={"BANANA_HOME": directory}
@@ -926,13 +927,12 @@ class PresetTests(unittest.TestCase):
             refused = run_python(
                 "presets.py", "delete", "studio", env={"BANANA_HOME": directory}
             )
-            self.assertEqual(refused.returncode, 1)
+            self.assertEqual(refused.returncode, 3)
             self.assertTrue(active.exists())
-            deleted = run_python(
+            deleted = run_approved(
                 "presets.py",
                 "delete",
                 "studio",
-                "--confirm",
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(deleted.returncode, 0, deleted.stderr)
@@ -991,7 +991,7 @@ class PresetTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=substitute_then_claim,
@@ -1073,7 +1073,7 @@ class PresetTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=unlink_then_claim_foreign,

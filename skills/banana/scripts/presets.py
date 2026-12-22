@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+import approval_gate
 from banana_core import (
     BananaError,
     SecretSafeArgumentParser,
@@ -2309,6 +2310,7 @@ def _migrate_confirmed_preset_with_descriptors(
     name: str,
     source: Path,
     confirmation: str,
+    plan_id: str | None = None,
 ) -> tuple[Path, dict[str, Any], str]:
     banana_home = presets_directory().parent
     try:
@@ -2424,11 +2426,25 @@ def _migrate_confirmed_preset_with_descriptors(
         if fingerprint != confirmation:
             raise BananaError(
                 "migration_fingerprint_mismatch",
-                "The preset changed after review. Run migrate-v1 --dry-run again.",
+                "The preset changed while the migration was prepared. Run migrate-v1 again.",
             )
 
         backups_root = banana_home / "backups"
         backup_directory = backups_root / "presets"
+        approval_gate.gate_or_exit(
+            plan_id,
+            app="banana-claude",
+            action="convert a version 1.4.1 preset to the current format",
+            target=str(source),
+            items=1,
+            max_cost_usd="0",
+            details=[
+                "replaces the preset with the converted one that migrate-v1 --dry-run shows",
+                f"moves the original file to {backup_directory}",
+            ],
+            params={"migration_fingerprint": fingerprint},
+            inputs={"preset": raw},
+        )
         if not _directory_path_matches_fd(
             banana_home,
             home_directory_descriptor,
@@ -2863,6 +2879,8 @@ def _migrate_confirmed_preset_with_descriptors(
         attach_recovery(error)
         raise error from exc
     except BaseException as exc:
+        if not claimed:  # nothing was moved: the gate said no, or Ctrl-C
+            raise
         error = BananaError(
             "preset_migration_recovery_failed",
             "The interrupted preset migration could not prove an exact migrated preset or restore the exact retained legacy preset safely.",
@@ -2945,7 +2963,15 @@ def cmd_list(_args: argparse.Namespace) -> None:
 
 
 def cmd_show(args: argparse.Namespace) -> None:
-    print(json.dumps(load_preset(args.name), indent=2, ensure_ascii=False))
+    preset = load_preset(args.name)
+    source = str(_uncreated_preset_path(args.name))
+    print(
+        json.dumps(
+            {"source": source, "untrusted": True, **preset},
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
 
 
 def _split_colors(raw: str) -> list[str]:
@@ -2975,19 +3001,34 @@ def cmd_create(args: argparse.Namespace) -> None:
             "freedoms": args.freedom,
             "references": _parse_references(args.reference),
             "anti_references": args.anti_reference,
-            "default_model": args.model,
+            "default_model": args.model or get_model()[0],
             "default_aspect_ratio": args.ratio,
             "default_image_size": args.resolution,
         }
     )
     with _preset_lock(args.name):
         _require_no_preset_migration_residue(args.name)
-        if path.exists() and not args.force:
+        exists = os.path.lexists(path)
+        if exists and not args.force:
             raise BananaError(
                 "preset_exists",
                 f"Preset '{args.name}' exists. Pass --force to replace it.",
             )
-        _atomic_json(path, preset, replace=args.force)
+        if exists:
+            approval_gate.gate_or_exit(
+                args.plan,
+                app="banana-claude",
+                action="replace a preset",
+                target=str(path),
+                items=1,
+                max_cost_usd="0",
+                details=["replaces every field of the preset, no backup is kept"],
+                inputs={
+                    "current preset": _read_preset_bytes(path, name=args.name),
+                    "new preset": _serialized_preset(preset),
+                },
+            )
+        _atomic_json(path, preset, replace=exists)
     print(
         json.dumps(
             {"created": True, "path": str(path), "preset": preset},
@@ -3021,18 +3062,13 @@ def cmd_migrate_v1(args: argparse.Namespace) -> None:
         )
         return
 
-    if args.confirm != fingerprint:
-        raise BananaError(
-            "migration_fingerprint_mismatch",
-            "Confirmation does not match the reviewed migration. Run migrate-v1 --dry-run again.",
-        )
-
     with _preset_lock(args.name):
         backup_path, current_proposal, current_fingerprint = (
             _migrate_confirmed_preset_with_descriptors(
                 args.name,
                 path,
-                args.confirm,
+                fingerprint,
+                args.plan,
             )
         )
 
@@ -3123,7 +3159,9 @@ def _open_preset_for_delete_at(
             os.close(descriptor)
 
 
-def _delete_preset_with_recovery(name: str, path: Path) -> Path:
+def _delete_preset_with_recovery(
+    name: str, path: Path, plan_id: str | None = None
+) -> Path:
     banana_home = presets_directory().parent
     try:
         home_directory_descriptor = _open_secure_directory(banana_home)
@@ -3294,6 +3332,16 @@ def _delete_preset_with_recovery(name: str, path: Path) -> Path:
         )
         backups_root = banana_home / "backups"
         backup_directory = backups_root / "deleted-presets"
+        approval_gate.gate_or_exit(
+            plan_id,
+            app="banana-claude",
+            action="delete a preset",
+            target=str(path),
+            items=1,
+            max_cost_usd="0",
+            details=[f"moves the preset file to {backup_directory}"],
+            inputs={"preset": source_raw},
+        )
         backup_root_descriptor = _open_preset_child_directory_at(
             home_directory_descriptor,
             "backups",
@@ -3442,13 +3490,9 @@ def _delete_preset_with_recovery(name: str, path: Path) -> Path:
 
 
 def cmd_delete(args: argparse.Namespace) -> None:
-    if not args.confirm:
-        raise BananaError(
-            "confirmation_required", "Pass --confirm to delete the preset."
-        )
     path = preset_path(args.name)
     with _preset_lock(args.name):
-        backup_path = _delete_preset_with_recovery(args.name, path)
+        backup_path = _delete_preset_with_recovery(args.name, path, args.plan)
     print(
         json.dumps(
             {
@@ -3462,8 +3506,29 @@ def cmd_delete(args: argparse.Namespace) -> None:
     )
 
 
+class _RemovedConfirm(argparse.Action):
+    """Refuse the old --confirm and name the new way, without echoing its value."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: Any,
+        option_string: str | None = None,
+    ) -> None:
+        parser.exit(
+            2,
+            f"{parser.prog}: error: --confirm was removed in version 4.0.0. Nothing "
+            "was changed. Run the same command without --confirm: it prints a plan, "
+            "and a person approves that plan.\n",
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = SecretSafeArgumentParser(description="Banana Claude visual-system presets")
+    parser = SecretSafeArgumentParser(
+        description="Banana Claude visual-system presets",
+        epilog="Exit codes: 0 done, 1 error, 2 usage, 3 needs approval, 4 plan not valid.",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list", help="List presets")
     show = sub.add_parser("show", help="Show and validate a preset")
@@ -3488,26 +3553,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reference JSON object with path, role, purpose, and optional subject_id; repeat as needed",
     )
     create.add_argument("--anti-reference", action="append", default=[])
-    create.add_argument("--model", default="gemini-nano-banana-2.1")
+    create.add_argument("--model", help="Default: the catalog's default model")
     create.add_argument("--ratio", default="16:9")
     create.add_argument("--resolution", default="1K")
-    create.add_argument("--force", action="store_true")
+    create.add_argument(
+        "--force", action="store_true", help="Replace an existing preset, with approval"
+    )
+    approval_gate.add_plan_argument(create)
 
     migrate = sub.add_parser(
-        "migrate-v1", help="Review or confirm a legacy 1.4.1 preset migration"
+        "migrate-v1", help="Review or run a legacy 1.4.1 preset migration"
     )
     migrate.add_argument("name")
-    migration_action = migrate.add_mutually_exclusive_group(required=True)
-    migration_action.add_argument("--dry-run", action="store_true")
-    migration_action.add_argument("--confirm", metavar="FINGERPRINT")
+    migrate.add_argument(
+        "--dry-run", action="store_true", help="Only print the proposal"
+    )
+    approval_gate.add_plan_argument(migrate)
+    migrate.add_argument(
+        "--confirm", nargs="?", action=_RemovedConfirm, help=argparse.SUPPRESS
+    )
 
     delete = sub.add_parser("delete", help="Delete a preset")
     delete.add_argument("name")
-    delete.add_argument("--confirm", action="store_true")
+    approval_gate.add_plan_argument(delete)
+    delete.add_argument(
+        "--confirm", nargs="?", action=_RemovedConfirm, help=argparse.SUPPRESS
+    )
     return parser
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     commands = {
         "list": cmd_list,
