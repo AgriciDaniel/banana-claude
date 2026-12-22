@@ -56,6 +56,10 @@ the direct scripts, without the plugin's tools or its stored key.
 | cost | references/cost-tracking.md and `cost_tracker.py summary` |
 | doctor | Run `doctor.py`, then name each failed check, each check that was not run, and the fix |
 
+Plan the route the user asked for. When another one would serve them better, say
+so in one or two sentences beside the plan and let them choose. Do not switch by
+yourself, and never to avoid an open question about rights.
+
 Ask one question only when a missing answer would change the picture, safety, or
 approval: exact copy, a required asset, source data, or delivery size.
 
