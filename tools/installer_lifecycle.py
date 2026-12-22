@@ -31,7 +31,8 @@ REQUIRED_REFERENCE_NAMES = frozenset(
 )
 REQUIRED_SCRIPT_NAMES = frozenset(
     {
-        "approval_store.py",
+        "approval_gate.py",
+        "approval_mcp.py",
         "banana_core.py",
         "batch.py",
         "cost_tracker.py",
@@ -40,6 +41,7 @@ REQUIRED_SCRIPT_NAMES = frozenset(
         "generate.py",
         "legacy_cleanup.py",
         "mcp_server.py",
+        "paid_gate.py",
         "portfolio.py",
         "presets.py",
         "typeset.py",

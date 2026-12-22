@@ -240,7 +240,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((skill / "SKILL.md").is_file())
             self.assertFalse((home / ".banana").exists())
             self.assertEqual(
-                json.loads(marker.read_text(encoding="utf-8"))["version"], "3.1.0"
+                json.loads(marker.read_text(encoding="utf-8"))["version"], "4.0.0"
             )
             self.assertTrue(os.access(skill / "scripts" / "generate.py", os.X_OK))
             expected_files = {
@@ -285,6 +285,39 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(len(recoveries), 1)
             self.assertTrue((recoveries[0] / "SKILL.md").is_file())
             self.assertTrue(private_data.is_file())
+
+    def test_upgrade_from_3_1_0_replaces_the_old_approval_store(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.assertEqual(run_installer(home).returncode, 0)
+            skill = home / ".claude" / "skills" / "banana"
+            # Turn the fresh install into the file set of 3.1.0.
+            marker = skill / ".banana-claude-install.json"
+            old_marker = json.loads(marker.read_text(encoding="utf-8"))
+            old_marker["version"] = "3.1.0"
+            marker.write_text(json.dumps(old_marker), encoding="utf-8")
+            for name in ("approval_gate.py", "approval_mcp.py", "paid_gate.py"):
+                (skill / "scripts" / name).unlink()
+            (skill / "scripts" / "approval_store.py").write_text("", encoding="utf-8")
+            approvals = home / ".banana" / "approvals.json"
+            approvals.parent.mkdir(mode=0o700)
+            approvals.write_text('{"version": 1, "records": {}}\n', encoding="utf-8")
+            before = (approvals.read_bytes(), approvals.stat().st_mtime_ns)
+
+            upgraded = run_installer(home)
+
+            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+            self.assertEqual(
+                json.loads(marker.read_text(encoding="utf-8"))["version"], "4.0.0"
+            )
+            scripts = {path.name for path in (skill / "scripts").iterdir()}
+            self.assertEqual(scripts, set(installer_lifecycle.REQUIRED_SCRIPT_NAMES))
+            self.assertNotIn("approval_store.py", scripts)
+            backup = next((home / ".claude" / "skills").glob("banana.backup-*"))
+            self.assertTrue((backup / "scripts" / "approval_store.py").is_file())
+            self.assertEqual(
+                (approvals.read_bytes(), approvals.stat().st_mtime_ns), before
+            )
 
     def test_installer_never_touches_private_state_tree(self) -> None:
         scenarios = ("banana_symlink", "presets_symlink", "banana_file", "presets_file")

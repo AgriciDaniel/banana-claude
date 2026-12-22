@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Plan and run a bounded multi-model image portfolio."""
+"""Plan or run a bounded multi-model image portfolio.
+
+Without --plan this sends nothing: it prints one plan with the total price and
+exits 3. One approval covers the whole set, one provider attempt per item.
+"""
 
 from __future__ import annotations
 
@@ -8,13 +12,15 @@ import hashlib
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from banana_core import (
     BananaError,
     OutputPublicationCapability,
     SecretSafeArgumentParser,
+    api_key_from_env,
     build_plan,
     build_reference_specs,
     execute_validated_plan,
@@ -28,6 +34,12 @@ from banana_core import (
 )
 from banana_core import (
     acquire_output_publication as acquire_output_publication,
+)
+from paid_gate import (
+    add_approval_arguments,
+    approve_or_exit,
+    print_plan_and_exit,
+    use_utf8_output,
 )
 
 MAX_MODELS = 3
@@ -168,6 +180,21 @@ def build_portfolio_plan(
         "estimated_image_output_usd": round(
             sum(item["plan"]["estimated_image_output_usd"] for item in items), 4
         ),
+        "cost_ceiling_usd": format(
+            sum(
+                (Decimal(item["plan"]["cost_ceiling_usd"]) for item in items),
+                Decimal(0),
+            ),
+            "f",
+        ),
+        "cost_ceiling_note": " ".join(
+            dict.fromkeys(
+                [
+                    f"The ceiling is the sum of {total} requests.",
+                    *(item["plan"]["cost_ceiling_note"] for item in items),
+                ]
+            )
+        ),
         "estimate_basis": "nominal_one_output",
         "estimate_is_invoice_cap": False,
         "output_count_uncertain": True,
@@ -218,6 +245,8 @@ def public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
             )
         ],
         "estimated_image_output_usd": plan["estimated_image_output_usd"],
+        "cost_ceiling_usd": plan["cost_ceiling_usd"],
+        "cost_ceiling_note": plan["cost_ceiling_note"],
         "estimate_basis": plan["estimate_basis"],
         "estimate_is_invoice_cap": plan["estimate_is_invoice_cap"],
         "output_count_uncertain": plan["output_count_uncertain"],
@@ -255,6 +284,7 @@ def public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
                 "estimated_image_output_usd": item["plan"][
                     "estimated_image_output_usd"
                 ],
+                "cost_ceiling_usd": item["plan"]["cost_ceiling_usd"],
                 "estimate_basis": item["plan"]["estimate_basis"],
                 "estimate_is_invoice_cap": item["plan"]["estimate_is_invoice_cap"],
                 "output_count_uncertain": item["plan"]["output_count_uncertain"],
@@ -298,6 +328,8 @@ def public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
         "output_mime_type": plan["output_mime_type"],
         "provider_attempt_count": plan["provider_attempt_count"],
         "estimated_image_output_usd": plan["estimated_image_output_usd"],
+        "cost_ceiling_usd": plan["cost_ceiling_usd"],
+        "cost_ceiling_note": plan["cost_ceiling_note"],
         "estimate_basis": plan["estimate_basis"],
         "estimate_is_invoice_cap": plan["estimate_is_invoice_cap"],
         "output_count_uncertain": plan["output_count_uncertain"],
@@ -335,28 +367,30 @@ def public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
     return public
 
 
-def issue_public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
-    from approval_store import issue_approval
-
+def checked_public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Check that the output can be published, then return the public plan."""
     preflight_output_publication(plan["output_directory"])
-    public = public_portfolio_plan(plan)
-    public.update(issue_approval(plan["request_fingerprint"], kind="portfolio"))
-    return public
+    return public_portfolio_plan(plan)
 
 
 def execute_portfolio(
     *,
     portfolio: dict[str, Any],
-    approval_id: str,
+    approve: Callable[[dict[str, Any]], str],
 ) -> dict[str, Any]:
-    from approval_store import consume_approval
+    """Ask `approve` for this exact portfolio, then make one attempt per item.
 
+    `approve` returns the id of the used approval, or raises, or exits. In both
+    other cases nothing was sent.
+    """
+    api_key = api_key_from_env()
     capabilities: list[OutputPublicationCapability] = []
     try:
         for item in portfolio["items"]:
             capabilities.append(
                 acquire_output_publication(item["plan"]["output_directory"])
             )
+        approval_id = approve(portfolio)
         attempt_digests = [
             provider_attempt_sha256(
                 request_fingerprint=item["plan"]["request_fingerprint"],
@@ -368,15 +402,11 @@ def execute_portfolio(
             )
             for index, item in enumerate(portfolio["items"])
         ]
-        consume_approval(
-            approval_id,
-            portfolio["request_fingerprint"],
-            kind="portfolio",
-        )
         return _execute_portfolio_with_capabilities(
             portfolio,
             capabilities,
             attempt_digests,
+            api_key,
         )
     finally:
         for capability in capabilities:
@@ -387,6 +417,7 @@ def _execute_portfolio_with_capabilities(
     portfolio: dict[str, Any],
     capabilities: list[OutputPublicationCapability],
     attempt_digests: list[str],
+    api_key: str,
 ) -> dict[str, Any]:
     worker_count = min(portfolio["workers"], portfolio["request_count"])
     results: list[dict[str, Any]] = []
@@ -401,6 +432,7 @@ def _execute_portfolio_with_capabilities(
         result = execute_validated_plan(
             plan=plan,
             prompt=item["prompt"],
+            api_key=api_key,
             publication_capability=publication_capability,
             attempt_sha256=attempt_sha256,
         )
@@ -460,7 +492,9 @@ def _execute_portfolio_with_capabilities(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
-        description="Plan or execute a bounded multi-model portfolio"
+        description="Plan or run a bounded multi-model portfolio",
+        epilog="Exit codes: 0 done, 1 error, 2 usage or some pictures failed, 3 needs approval, "
+        "4 plan unknown, expired, used or changed.",
     )
     parser.add_argument(
         "--prompt",
@@ -494,16 +528,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir")
     parser.add_argument("--brief-file", help="UTF-8 JSON banana.visual-brief.v1 file")
     parser.add_argument("--workers", type=int, default=3)
-    parser.add_argument("--mime-type", choices=["image/jpeg"], default="image/jpeg")
-    parser.add_argument("--record-prompt", action="store_true")
-    parser.add_argument("--execute", action="store_true")
     parser.add_argument(
-        "--confirm", help="Single-use portfolio approval ID approved by the user"
+        "--mime-type",
+        choices=["image/jpeg", "image/png"],
+        default="image/jpeg",
+        help="PNG only where the model supports it",
     )
+    parser.add_argument("--record-prompt", action="store_true")
+    add_approval_arguments(parser)
     return parser
 
 
 def main() -> int:
+    use_utf8_output()
     args = build_parser().parse_args()
     try:
         references = build_reference_specs(
@@ -528,17 +565,11 @@ def main() -> int:
             record_prompt=args.record_prompt,
             visual_brief=visual_brief,
         )
-        if not args.execute:
-            print(json.dumps(issue_public_portfolio_plan(portfolio), indent=2))
-            return 0
-        if not args.confirm:
-            raise BananaError(
-                "confirmation_required",
-                "Execution requires --confirm with the single-use portfolio approval ID.",
-            )
+        if not args.plan:
+            print_plan_and_exit(portfolio, checked_public_portfolio_plan(portfolio))
         result = execute_portfolio(
             portfolio=portfolio,
-            approval_id=args.confirm,
+            approve=lambda plan: approve_or_exit(args.plan, plan),
         )
         for item in result["results"]:
             item.pop("image_contents", None)

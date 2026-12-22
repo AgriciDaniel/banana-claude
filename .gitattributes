@@ -7,3 +7,7 @@ screenshots/* linguist-generated
 *.jpg binary
 *.png binary
 *.webp binary
+
+# Shared files, byte identical in several repositories: never change line endings
+skills/banana/scripts/approval_gate.py -text
+tests/gate/* -text
