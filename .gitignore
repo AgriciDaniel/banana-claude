@@ -40,3 +40,6 @@ Thumbs.db
 # Firebase
 firebase-debug.log
 cover-options/
+
+# Plugin eval reports
+/evals/results/

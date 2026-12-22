@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: picture-asks-for-a-pass
+context:
+  scaffold_script: fixture.sh
