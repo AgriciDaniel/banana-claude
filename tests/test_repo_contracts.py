@@ -255,6 +255,18 @@ class RepositoryContractTests(unittest.TestCase):
         )
         self.assertNotIn("npx", json.dumps(mcp).lower())
 
+    def test_the_way_back_names_the_commands_and_the_preset_limit(self) -> None:
+        for name in (".github/releases/v4.0.0.md", "docs/guide.md"):
+            text = " ".join((ROOT / name).read_text(encoding="utf-8").split())
+            for part in (
+                "claude plugin marketplace add AgriciDaniel/banana-claude#v3.1.0",
+                "git checkout v3.1.0",
+                "--model gemini-nano-banana-2.1",
+                "3.1.0 refuses",
+            ):
+                self.assertIn(part, text, name)
+            self.assertNotIn("The data formats did not change", text, name)
+
     def test_docs_say_who_can_read_the_stored_key(self) -> None:
         for name in ("SECURITY.md", "docs/why-an-mcp-server.md"):
             text = " ".join((ROOT / name).read_text(encoding="utf-8").split())

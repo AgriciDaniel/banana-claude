@@ -96,8 +96,32 @@ Then start a new session. Pictures, ledger, and presets stay as they are. Plans
 made before the update have to be made again. Scripts of your own that pass
 `--execute` or `--confirm` need the new steps below.
 
-To go back, install the 3.1.0 release from its tag. The data formats did not
-change.
+### Going back to 3.1.0
+
+Plugin:
+
+```text
+claude plugin marketplace remove banana-claude-marketplace
+claude plugin marketplace add AgriciDaniel/banana-claude#v3.1.0
+claude plugin install banana-claude@banana-claude-marketplace
+claude plugin enable banana-claude@banana-claude-marketplace
+```
+
+The first command also removes the plugin and its stored key, so enter the key
+again. Standalone, in your checkout:
+
+```bash
+./install.sh --uninstall
+git checkout v3.1.0
+./install.sh
+```
+
+What to know first:
+
+- In 3.1.0 the model can approve its own paid call again.
+- Your ledger works in both versions.
+- Presets made with 4.0.0 name Nano Banana 3 when you did not pass a model, and
+  3.1.0 refuses them. Make them again with `--model gemini-nano-banana-2.1`.
 
 ## Upgrade from 1.4.1 or 2.1.0
 
