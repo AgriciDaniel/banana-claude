@@ -309,7 +309,11 @@ class ScriptTests(PaidGateTestCase):
         _, arguments, _ = self.cases()["generate.py"]
         for flags in ([], ["-I"]):
             with self.subTest(flags=flags):
-                result = run_python("generate.py", *arguments, python_flags=flags)
+                # -I ignores PYTHONDONTWRITEBYTECODE, so -B keeps the source folder
+                # unchanged for the installer tests that may run at the same time.
+                result = run_python(
+                    "generate.py", *arguments, python_flags=[*flags, "-B"]
+                )
                 self.assertEqual(result.returncode, 3, result.stderr)
                 approval = json.loads(result.stdout)["approval"]
                 command = approval["next"]["in_claude_code_with_the_plugin"]
