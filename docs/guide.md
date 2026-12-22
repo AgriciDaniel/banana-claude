@@ -7,7 +7,8 @@ focused references linked at the end.
 
 ## Requirements
 
-- Claude Code 2.1.199 or newer
+- Claude Code 2.1.295 or newer. Older versions can plan, but show no approval
+  prompt, so paid calls need the terminal command
 - Python 3.11 or newer, available as `python3`
 - A Gemini API key for a billing-enabled Google AI project
 - Linux or macOS for image generation and editing; on Windows, use WSL
@@ -39,11 +40,12 @@ Start with a plain-language request:
 ```
 
 Banana Claude first returns a plan with the exact prompt, model, reference
-aliases, data settings, output destination, and nominal image estimate. Review
-that plan before approving the paid request.
+aliases, data settings, output folder, and price. When you agree, Claude Code
+asks once more in its own prompt. That answer is the approval, for this plan
+only, once, within 15 minutes.
 
 Before production use, configure the experimental monthly spend cap for the
-Google project in [AI Studio](https://ai.google.dev/gemini-api/docs/billing#spend-caps).
+Google project in [AI Studio](https://aistudio.google.com/docs/billing.md#spend-caps).
 Google documents enforcement latency and possible overages, so this complements
 the per-request approval instead of replacing it.
 
@@ -78,13 +80,29 @@ normal secret manager. Banana Claude deliberately ignores generic Google key
 aliases so an ambient credential cannot silently select another project or
 billing account.
 
+## Upgrade from 3.x
+
+Read the [version 4 release notes](../.github/releases/v4.0.0.md). In short:
+
+```text
+claude plugin update banana-claude@banana-claude-marketplace
+```
+
+Then start a new session. Pictures, ledger, and presets stay as they are. Plans
+made before the update have to be made again. Scripts of your own that pass
+`--execute` or `--confirm` need the new steps below.
+
+To go back, install the 3.1.0 release from its tag. The data formats did not
+change.
+
 ## Upgrade from 1.4.1 or 2.1.0
 
 Public 1.4.1 and 2.1.0 installs may have left an unpinned third-party MCP entry,
 a raw Google key in Claude settings, an obsolete skill directory, or a
-key-bearing shell command. Installing version 3 does not remove that residue.
+key-bearing shell command. Installing a newer version does not remove that
+residue.
 
-Use a version 3 checkout to review the old footprint before enabling the new
+Use a checkout of the current version to review the old footprint before enabling the new
 plugin.
 
 1. Run the redacted, read-only scan:
@@ -93,13 +111,12 @@ plugin.
    python3 skills/banana/scripts/legacy_cleanup.py scan --json
    ```
 
-2. If cleanup is needed, preview the exact proposal and review its fingerprint.
-   Confirm only that unchanged fingerprint:
+2. If cleanup is needed, preview the proposal, then start it. It prints a plan and
+   an `approve` command and exits 3. Run the two printed commands:
 
    ```bash
    python3 skills/banana/scripts/legacy_cleanup.py remediate --dry-run --json
-   python3 skills/banana/scripts/legacy_cleanup.py remediate \
-     --confirm FINGERPRINT_FROM_DRY_RUN --json
+   python3 skills/banana/scripts/legacy_cleanup.py remediate --json
    ```
 
 3. If the scan reports a stored credential, revoke or rotate it in
@@ -107,27 +124,26 @@ plugin.
    entry cannot retract a key that was previously stored, logged, or copied to
    a backup. Keep private backups private.
 
-4. Install version 3, then run the read-only doctor from the checkout or the
+4. Install the plugin, then run the read-only doctor from the checkout or the
    installed skill directory:
 
    ```bash
    python3 skills/banana/scripts/doctor.py --json
    ```
 
-5. If an old cost ledger is present, preview and confirm its exact migration:
+5. If an old cost ledger is present, preview its migration, start it, and approve
+   it in the same way:
 
    ```bash
    python3 skills/banana/scripts/cost_tracker.py migrate-v1 --dry-run
-   python3 skills/banana/scripts/cost_tracker.py migrate-v1 \
-     --confirm FINGERPRINT_FROM_DRY_RUN
+   python3 skills/banana/scripts/cost_tracker.py migrate-v1
    ```
 
-6. Repeat the same dry-run and confirmation for each old preset:
+6. Repeat this for each old preset:
 
    ```bash
    python3 skills/banana/scripts/presets.py migrate-v1 quiet-precision --dry-run
-   python3 skills/banana/scripts/presets.py migrate-v1 quiet-precision \
-     --confirm FINGERPRINT_FROM_DRY_RUN
+   python3 skills/banana/scripts/presets.py migrate-v1 quiet-precision
    ```
 
 These scans, cleanup steps, and migrations are local. They do not call Google.
@@ -158,19 +174,18 @@ output again.
 ### Compare model routes
 
 ```text
-/banana-claude:banana portfolio compare a direct direction and one justified risk on Nano Banana 2.1 and Pro
+/banana-claude:banana portfolio compare a direct direction and one justified risk on Nano Banana 3 and Pro
 ```
 
 A portfolio can compare up to three prompts across three routes. It is capped at
-nine provider requests and three concurrent attempts. The complete plan and
-aggregate nominal estimate appear before execution.
+nine provider requests, three at a time. One approval covers the whole set, and
+the plan shows the total price first.
 
 ### Continue an image
 
-Nano Banana 2.1, Pro, and the deprecated Nano Banana 2 route can continue a
-stored provider interaction after the storage and retention choice is accepted.
-One-shot Interactions requests send `store: false`.
-Lite iterates by attaching the accepted output as a new reference.
+A stored session can be continued on most routes, after you accept that Google
+keeps the data. All other requests send `store: false`. Lite iterates by attaching
+the accepted output as a new reference.
 
 Read the current retention details in
 [cost planning](../skills/banana/references/cost-tracking.md#storage-and-retention-disclosure).
@@ -197,24 +212,23 @@ for the complete typesetting and delivery workflow.
 
 ## Direct script workflow
 
-Direct paid scripts are plan-first. A simple one-shot request can be planned
-without a separate brief file:
+The scripts plan first. A simple picture needs no separate brief file:
 
 ```bash
 python3 skills/banana/scripts/generate.py \
   --prompt "A quiet editorial still life" \
-  --model gemini-nano-banana-2.1 \
   --aspect-ratio 16:9 \
   --resolution 1K
 ```
 
-The command prints the approval summary, full plan, request fingerprint, and a
-30-minute single-use approval ID without calling Google. After reviewing that
-exact plan, repeat the same command with:
+This prints the plan with its price and two commands, sends nothing, and exits 3,
+which means "needs approval".
 
-```text
---execute --confirm APPROVAL_ID_FROM_THE_PREVIOUS_COMMAND
-```
+1. Run the printed `approval_gate.py approve <id>` in your own terminal window. It
+   shows the whole plan and asks you.
+2. Run the printed `approval_gate.py run <id>`. It makes exactly that one call.
+
+A plan lasts 15 minutes. A second picture needs a second plan.
 
 Editing, references, Search, video, stored continuation, and portfolios require
 an accepted `banana.visual-brief.v1` JSON file. Read the
@@ -229,9 +243,10 @@ never in the request URL.
 
 | Route | Use it for |
 |---|---|
-| Nano Banana 2.1 (default) | General generation, editing, continuation, grounding, and video-derived images |
-| Nano Banana 2 Lite | Fast 1K drafts and high-volume work without grounding |
-| Nano Banana Pro | Complex instructions, dense text, localization, brand precision, and final assets |
+| Nano Banana 3 (default) | General work, 1K to 8K, transparent PNG, Search, video-derived images |
+| Nano Banana 2.1 | The former default, by name |
+| Nano Banana 2 Lite | Fast 1K drafts and volume work without Search |
+| Nano Banana Pro | Dense text, localization, brand precision, style references |
 | Nano Banana 2 (deprecated) | Only 512 drafts |
 
 Model status, features, pricing, and provider behavior can change. Check the dated

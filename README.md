@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="https://github.com/AgriciDaniel/banana-claude/actions/workflows/validate.yml"><img alt="Validation" src="https://github.com/AgriciDaniel/banana-claude/actions/workflows/validate.yml/badge.svg"></a>
-  <a href="https://github.com/AgriciDaniel/banana-claude/releases/latest"><img alt="Version 3.1.0" src="https://img.shields.io/badge/version-3.1.0-ff7b6b"></a>
+  <a href="https://github.com/AgriciDaniel/banana-claude/releases/latest"><img alt="Version 4.0.0" src="https://img.shields.io/badge/version-4.0.0-ff7b6b"></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-f4c542"></a>
 </p>
 
@@ -24,7 +24,7 @@ output destination, and nominal estimate before any paid request.
 
 ## Start here
 
-Requirements: Claude Code 2.1.199 or newer, Python 3.11 or newer with `python3`
+Requirements: Claude Code 2.1.295 or newer, Python 3.11 or newer with `python3`
 on `PATH`, and a Gemini API key for a billing-enabled Google AI project.
 Image generation and editing run on Linux and macOS. Native Windows is not yet
 supported because output publication needs an atomic no-replace rename that the
@@ -45,26 +45,37 @@ Then ask for the image you want:
 /banana-claude:banana generate an urban 16:9 GitHub hero with clean left-side copy space
 ```
 
-Banana Claude plans offline first. Review the exact plan, then approve the paid
-request when it matches your intent.
+Banana Claude plans offline first and shows the prompt, the model, the price, and
+what goes to Google. Then Claude Code asks you. The picture is made only after
+your yes in that prompt.
+
+**Coming from 3.x?** Read the [migration note](.github/releases/v4.0.0.md).
+`--execute` and `--confirm` are gone, and the default model is now Nano Banana 3.
+
+Update later with:
+
+```text
+claude plugin update banana-claude@banana-claude-marketplace
+```
 
 ## The workflow is simple
 
 1. **Ask:** describe the outcome in normal language.
 2. **Plan:** Banana Claude builds the visual brief and chooses a route.
 3. **Review:** inspect the prompt, references, privacy settings, and estimate.
-4. **Approve:** one short-lived approval authorizes one provider attempt.
+4. **Approve:** your yes in Claude Code's prompt pays for one provider attempt.
 5. **Create:** the image and a privacy-conscious metadata sidecar are saved.
 6. **Check:** review the actual pixels, then fix, regenerate, or ship.
 
 ## What you can make
 
-- **Generate:** campaign visuals, covers, product scenes, diagrams, concepts,
+- **Generate:** pictures from 1K to 8K, also as a PNG with a real transparent
+  background: campaign visuals, covers, product scenes, diagrams, concepts,
   social assets, and more.
 - **Edit:** make one clear change while protecting identity, geometry, and brand
   details.
-- **Continue:** iterate with stored Nano Banana 2.1 or Pro sessions, or attach
-  the last result as a fresh reference.
+- **Continue:** iterate with a stored session, or attach the last result as a
+  fresh reference.
 - **Compare:** test up to three prompts across three model routes in one bounded
   portfolio.
 - **Review:** check copy, crop, composition, consistency, artifacts, rights, and
@@ -72,22 +83,50 @@ request when it matches your intent.
 - **Typeset:** add approved copy, fonts, logos, and trusted raster art locally
   when exact text matters.
 
-Banana Claude routes across Google's current Nano Banana 2.1 (the default),
-Nano Banana 2 Lite, and Nano Banana Pro models, and keeps the deprecated Nano
-Banana 2 route only for 512 drafts. See the dated
+Banana Claude uses Google's Nano Banana 3 by default. Nano Banana 2.1, Nano
+Banana 2 Lite, and Nano Banana Pro are available by name, and the deprecated
+Nano Banana 2 only for 512 drafts. See the dated
 [Gemini model reference](skills/banana/references/gemini-models.md) for current
 capabilities and pricing.
 
 ## Built for control
 
-- The plugin installs disabled because image generation is a paid service.
-- API keys stay out of commands, request URLs, metadata, and public CI.
-- Every paid tool shows its plan and requires a user decision before execution.
-- One approval permits one provider attempt. A changed plan needs a new
-  approval.
-- Cost records stay private and omit raw prompts by default.
-- Generated output is never treated as automatically correct or production
-  ready.
+| Promise | How it is kept |
+|---|---|
+| No paid call without your yes | [`approval_gate.py`](skills/banana/scripts/approval_gate.py) refuses in code. A yes that the model writes itself does not count |
+| Nothing of yours is deleted or replaced without your yes | The same gate stands before each such command |
+| One yes, one attempt | An approval fits one exact plan, once, for 15 minutes. There are no automatic retries |
+| The key stays private | The plugin gives it only to its local server, never to a command, a URL, or a log |
+| Costs are recorded | A private ledger on your machine, without your prompts |
+
+The plugin installs disabled, because making pictures costs money.
+
+In bypass mode, with `claude -p`, or with an older Claude Code there is no
+prompt, so the paid call is refused. You then get a command that you can run in
+your own terminal window to approve that one plan. Do not put `python3` or
+`bash` in general on your allow list.
+
+## What it runs and where it connects
+
+| Part | What it is |
+|---|---|
+| Local server `banana` | Python, standard library only, started by Claude Code. [Why there is a server](docs/why-an-mcp-server.md) |
+| Hooks | Six entries before Bash and before the three paid tools. They read only commands and calls that belong to an approval |
+| Host | `generativelanguage.googleapis.com`, after your approval |
+| Key | One Gemini API key of a Google project with billing |
+| Cost | Google bills you per picture and for thinking and Search. This plugin adds nothing |
+| Files | Pictures in `~/Documents/banana-claude`, ledger and presets in `~/.banana`, plans and approvals in `~/.local/state/skill-approvals` |
+
+## Tested on
+
+Checked for version 4.0.0 on 2026-12-22:
+
+| System | State |
+|---|---|
+| Linux (Fedora 45), Python 3.11 and 3.15, Claude Code 2.1.355 | Full offline suite, and the approval prompt in real sessions with a fake provider |
+| macOS | Untested. A CI job for it is new and has not run yet |
+| Windows | WSL untested for this version. Native Windows cannot make pictures |
+| Real Gemini calls | None with this version. The new routes follow Google's documentation |
 
 Gemini output is probabilistic. Banana Claude cannot guarantee consistency,
 spelling, geometry, policy acceptance, rights clearance, or a final invoice.
@@ -103,9 +142,9 @@ Read [Security and privacy](SECURITY.md) before production use.
   consistency, composition, and recovery
 - [MCP tools](skills/banana/references/mcp-tools.md): planning and execution
   contracts
+- [Why there is a server](docs/why-an-mcp-server.md)
 - [Security](SECURITY.md): credentials, approvals, outputs, state, and reporting
-- [Changelog](CHANGELOG.md), [version 3.1 release notes](.github/releases/v3.1.0.md),
-  and [version 3 release notes](.github/releases/v3.0.0.md)
+- [Changelog](CHANGELOG.md) and [version 4 release notes](.github/releases/v4.0.0.md)
 
 ## Contributing
 

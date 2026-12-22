@@ -7,6 +7,71 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-22
+
+[Read the version 4 release notes and migration note](.github/releases/v4.0.0.md).
+
+### Breaking
+
+- `--execute` and `--confirm` are removed from every script. Plan first, let a
+  person approve the plan, then run it with `approval_gate.py run <id>`. The old
+  flags stop with an error that names the new way.
+- The three paid tools refuse in the server without a person's approval. A yes
+  from the model, an allow rule, bypass mode, or `claude -p` is not enough.
+- `cost_tracker.py reset`, `presets.py delete`, replacing a preset or a typeset
+  file, both 1.4.1 migrations, and the legacy cleanup need the same approval.
+- `batch.py --provider-batch` is removed. It showed a price for a job that this
+  plugin never sends.
+- The JSON of the planning scripts has the plan under `plan` and its ID as
+  `approval.plan_id`. `approval_expires_at` and `approval_scope` are gone.
+- Plans last 15 minutes instead of 30. Plans made with 3.x have to be made again.
+
+### Added
+
+- Nano Banana 3 (`gemini-nano-banana-3`) as the default: 1K to 8K, and PNG with a
+  transparent background. A 1K picture costs the same as on Nano Banana 2.1.
+- A cost ceiling beside the usual price in every plan, and a note on what it
+  leaves out.
+- Claude Code's permission prompt now shows the action, price, and target of a
+  paid call.
+- The server answers MCP 2026-07-28 and still serves older clients.
+- `cost_tracker.py reset` saves a backup first.
+- Eval cases for `claude plugin eval` in `evals/`.
+- A decision note on [why there is a server](docs/why-an-mcp-server.md).
+
+### Changed
+
+- Nano Banana 2 Lite now uses Google's Interactions API, so Banana's
+  `store: false` is sent for it too.
+- Billing, safety, and quota errors from Google name their real reason. A timeout
+  says that the attempt may have been billed.
+- The request timeout is 300 seconds, and 600 for 4K and 8K. An answer may be up to
+  512 MiB, because an 8K PNG can pass the old limit of 128 MiB.
+- Every provider fact was checked again on 2026-12-22 against Google's pages.
+- The plan is shown with four lines first: picture, model and price, what goes to
+  Google, and where it is saved.
+- Doctor reports a check that it could not run as "not checked".
+
+### Fixed
+
+- Script paths in the skill text now resolve in Claude Code.
+- Scripts no longer crash on Cyrillic, Chinese, and other text in a Windows
+  console with an old code page.
+- File handling on Windows: files are closed before they are renamed and opened
+  in binary mode. Idea and report by @NewGothic (#34, #35). Making pictures on
+  native Windows is still not supported; use WSL.
+- A missing option is named in the error message. Its value is never shown.
+
+### Maintenance
+
+- Contributions follow a new rule: no new third-party service, paid API,
+  affiliate link, or brand placement. Good ideas are rebuilt with credit.
+- CI looks for hidden characters, new hosts, overdue facts, and versions that
+  disagree.
+
+Thanks to @NewGothic for the careful Windows report and patch (#34, #35), and to
+@MHT-HIT for the first report of missing Windows output (#18), which stays open.
+
 ## [3.1.0] - 2026-10-20
 
 [Read the version 3.1 release notes](.github/releases/v3.1.0.md).
