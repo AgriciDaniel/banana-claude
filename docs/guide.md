@@ -41,7 +41,7 @@ Start with a plain-language request:
 ```
 
 Banana Claude first returns a plan with the exact prompt, model, reference
-aliases, data settings, output folder, and price. When you agree, Claude Code
+files, data settings, output folder, and price. When you agree, Claude Code
 asks once more in its own prompt. That answer is the approval, for this plan
 only, once, within 15 minutes.
 

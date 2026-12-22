@@ -68,7 +68,9 @@ the recipient, or approval state.
 The answer starts with `approval_summary`: prompt, brief and `brief_sha256`,
 model and its status, output settings, thinking, number of provider attempts,
 the usual price, the ceiling, Search and storage notes, folder, and each
-reference with its alias, authority, role, and purpose. The full plan follows for
+reference with its alias, authority, role, and purpose. `approval.summary` is the
+text that the person approves. It names the file name, size, and folder of every
+reference and marks a file outside the working folder. The full plan follows for
 anyone who wants to read it. Raw briefs never go into sidecars.
 
 `estimated_image_output_usd` is the usual price for one picture.

@@ -145,8 +145,8 @@ possible.
    - **Picture:** the exact prompt, or its first sentence with the full text
      right below.
    - **Model and price:** model, size, usual price, and the ceiling.
-   - **Goes to Google:** prompt, each reference by its alias, and how long
-     Google keeps it.
+   - **Goes to Google:** prompt, each reference by its alias and file, and
+     how long Google keeps it. Say so when a file is outside the working folder.
    - **Saved to:** folder and format.
 
    Then add only what applies: the brief and `brief_sha256` when the user

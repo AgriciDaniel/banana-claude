@@ -178,7 +178,11 @@ Reference inputs are restricted to supported image suffixes, checked against
 their file signatures, hashed during planning, and rechecked before upload. Each
 upload also requires a non-sensitive, user-recognizable `disclosure_alias`.
 Banana does not derive that alias from an absolute path or basename, and it does
-not send the alias as provider prompt text. The brief separately requires the
+not send the alias as provider prompt text. The approval text names the file name,
+size, and folder of every reference, after links are followed, and marks a file
+outside the working folder. Read these and not the alias: the model writes the
+alias. The path stays on your computer, in the plan file and in the Claude
+session, and is never sent to Google. The brief separately requires the
 user's explicit authority classification for rights or license, likeness,
 private/customer media, endorsement or representation, intended use, and
 provider transmission. Missing authority remains unresolved and fails before

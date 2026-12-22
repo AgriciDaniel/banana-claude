@@ -15,6 +15,7 @@ import signal
 import sys
 import textwrap
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, NoReturn
 
 import approval_gate
@@ -33,11 +34,14 @@ REMOVED_FLAGS = (
 )
 
 
-def gate_request(plan: dict[str, Any]) -> dict[str, Any]:
+def gate_request(
+    plan: dict[str, Any], working_folder: str | None = None
+) -> dict[str, Any]:
     """Return the gate's request for one build_plan plan or one portfolio plan.
 
     The gate compares every value again right before the call, so a request that
-    changed after the approval is refused.
+    changed after the approval is refused. A file outside the working folder is
+    marked. The default is the current folder, which the gate restores for `run`.
     """
     items = plan.get("items")
     if items:
@@ -74,7 +78,7 @@ def gate_request(plan: dict[str, Any]) -> dict[str, Any]:
         "target": PROVIDER_API_HOST,
         "items": plan["provider_attempt_count"],
         "max_cost_usd": plan["cost_ceiling_usd"],
-        "details": _details(plan, first, prompts),
+        "details": _details(plan, first, prompts, working_folder or os.getcwd()),
         "params": params,
         "inputs": {
             **prompts,
@@ -84,8 +88,62 @@ def gate_request(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def readable_size(size: int) -> str:
+    if size >= 1_000_000:
+        return f"{size / 1_000_000:.1f} MB"
+    return f"{size / 1_000:.1f} KB" if size >= 1_000 else f"{size} bytes"
+
+
+def _quoted(text: str) -> str:
+    """In quotes, so that a file name cannot pose as another part of the line."""
+    return json.dumps(text, ensure_ascii=False)
+
+
+def _reference_lines(
+    references: list[dict[str, Any]], room: int, working_folder: str
+) -> list[str]:
+    """Name every file that leaves the computer: place, name, size, folder.
+
+    The alias comes from the model, so it stands last. When one line for each file
+    does not fit, files of one folder share lines without their alias. When that does
+    not fit either, the gate shows no prompt and sends the person to the terminal.
+    """
+    base = Path(working_folder).resolve()
+    single = []
+    folders: dict[tuple[str, str], list[str]] = {}
+    for index, reference in enumerate(references, start=1):
+        path = Path(reference["path"])
+        outside = (
+            "" if path.is_relative_to(base) else " from OUTSIDE the working folder"
+        )
+        file = f"{_quoted(path.name)} ({readable_size(reference['bytes'])})"
+        folder = f"folder {_quoted(str(path.parent))}"
+        single.append(
+            f"sends reference {index}{outside}: {file}, {folder}, "
+            f"as {_quoted(reference['disclosure_alias'])} "
+            f"({reference['role']}, {_quoted(reference['purpose'])})"
+        )
+        folders.setdefault((outside, folder), []).append(file)
+    if len(single) <= room:
+        return single
+    shared = []
+    for (outside, folder), files in folders.items():
+        fitting: list[str] = []
+        for file in files:
+            line = f"sends{outside}: {', '.join([*fitting, file])}, {folder}"
+            if fitting and len(line) > 200:
+                shared.append(f"sends{outside}: {', '.join(fitting)}, {folder}")
+                fitting = []
+            fitting.append(file)
+        shared.append(f"sends{outside}: {', '.join(fitting)}, {folder}")
+    return shared if len(shared) <= room else single
+
+
 def _details(
-    plan: dict[str, Any], first: dict[str, Any], prompts: dict[str, str]
+    plan: dict[str, Any],
+    first: dict[str, Any],
+    prompts: dict[str, str],
+    working_folder: str,
 ) -> list[str]:
     """What the person reads, the most important lines first, at most 20 lines."""
     items = plan.get("items") or [{"plan": plan}]
@@ -132,17 +190,8 @@ def _details(
         textwrap.wrap(f"cost limit: {plan['cost_ceiling_note']}".rstrip("."), 195)
     )
 
-    references = first["references"]
-    room = max(1, approval_gate.PROMPT_LINES - len(lines) - len(last))
-    single = len(references) if len(references) <= room else room - 1
-    lines.extend(
-        f"sends reference {index}: {reference['disclosure_alias']} "
-        f"({reference['role']}, {reference['purpose']})"
-        for index, reference in enumerate(references[:single], start=1)
-    )
-    if references[single:]:
-        aliases = ", ".join(item["disclosure_alias"] for item in references[single:])
-        lines.append(f"sends {len(references) - single} more references: {aliases}")
+    room = approval_gate.PROMPT_LINES - len(lines) - len(last)
+    lines.extend(_reference_lines(first["references"], room, working_folder))
     return [*lines, *last]
 
 
@@ -156,10 +205,14 @@ def gate_command(verb: str, plan_id: str) -> str:
     return f"python3 {quoted} {verb} {plan_id}"
 
 
-def make_plan(plan: dict[str, Any]) -> dict[str, Any]:
+def make_plan(
+    plan: dict[str, Any], working_folder: str | None = None
+) -> dict[str, Any]:
     """Store the request and return plan_id, summary, expires_in_seconds, approve_command."""
     try:
-        made: dict[str, Any] = approval_gate.make_plan(**gate_request(plan))
+        made: dict[str, Any] = approval_gate.make_plan(
+            **gate_request(plan, working_folder)
+        )
     except approval_gate.GateError as exc:
         raise BananaError(
             "approval_unavailable",
@@ -255,11 +308,16 @@ def approve_or_exit(plan_id: str, plan: dict[str, Any]) -> str:
 # ---------------------------------------------------------------- for the MCP server
 
 
+def _project_folder() -> str | None:
+    """Claude Code names the project for its servers. Their own folder can differ."""
+    return os.environ.get("CLAUDE_PROJECT_DIR") or None
+
+
 def tool_plan(
     plan: dict[str, Any], public: dict[str, Any], paid_tools: str
 ) -> dict[str, Any]:
     """Return the public plan for the MCP client, with the id of the stored plan."""
-    made = make_plan(plan)
+    made = make_plan(plan, _project_folder())
     return {
         "approval_summary": public["approval_summary"],
         "approval_id": made["plan_id"],
@@ -280,7 +338,9 @@ def tool_plan(
 def approve_tool_call(plan_id: str, ticket: str | None, plan: dict[str, Any]) -> str:
     """Use up the approval for exactly this plan. Else raise BananaError."""
     try:
-        approval_gate.authorize(plan_id, **gate_request(plan), ticket=ticket)
+        approval_gate.authorize(
+            plan_id, **gate_request(plan, _project_folder()), ticket=ticket
+        )
     except approval_gate.GateError as exc:
         if exc.code == approval_gate.EXIT_NOT_APPROVED:
             code = "approval_required"

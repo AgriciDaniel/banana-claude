@@ -36,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaves out. With Google Search on, the first line of the prompt says that Search
   is not in the limit.
 - Claude Code's permission prompt now shows the action, price, and target of a
-  paid call.
+  paid call, and the name, size, and folder of every picture that is sent. A file
+  outside the working folder is marked.
 - The server answers MCP 2026-07-28 and still serves older clients.
 - `cost_tracker.py reset` saves a backup first.
 - Eval cases for `claude plugin eval` in `evals/`.

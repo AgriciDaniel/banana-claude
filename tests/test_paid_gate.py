@@ -336,10 +336,11 @@ class RequestTests(PaidGateTestCase):
         plan = build_plan(
             operation="generate", prompt="A red mug", destination=self.output
         )
-        reference = {**REFERENCE, "sha256": "0" * 64}
+        reference = {**REFERENCE, "sha256": "0" * 64, "bytes": 1_250_000}
         plan.update(
             references=[
-                {**reference, "disclosure_alias": f"photo {n}"} for n in range(14)
+                {**reference, "path": f"/pictures/private/photo {n}.png"}
+                for n in range(14)
             ],
             store=True,
             provider_storage_retention_default_days=55,
@@ -353,8 +354,13 @@ class RequestTests(PaidGateTestCase):
         request = paid_gate.gate_request(plan)
         text = "\n".join(request["details"])
         self.assertLessEqual(len(request["details"]), approval_gate.PROMPT_LINES)
-        for part in [f"photo {n}" for n in range(14)] + ["55 days", "30 days"]:
+        names = [f'"photo {n}.png" (1.2 MB)' for n in range(14)]
+        for part in [*names, '"/pictures/private"', "55 days", "30 days"]:
             self.assertIn(part, text)
+        for line in request["details"]:
+            if line.startswith("sends") and "photo" in line:
+                self.assertIn("OUTSIDE the working folder", line)
+                self.assertNotIn("[CUT", approval_gate.clean(line))
         self.assertNotIn("interaction-private", text + json.dumps(request["params"]))
 
     def test_the_action_says_that_search_is_not_in_the_limit(self) -> None:
@@ -375,16 +381,84 @@ class RequestTests(PaidGateTestCase):
         self.assertIn(note, action(web_search=True))
         self.assertIn(note, action(image_search=True))
 
-    def test_no_local_reference_path_is_stored(self) -> None:
-        plan = build_plan(
+    def edit_plan(self, image: Path) -> dict[str, Any]:
+        return build_plan(
             operation="edit",
             prompt="Change the color",
-            reference_paths=[{**REFERENCE, "path": str(self.image)}],
+            reference_paths=[{**REFERENCE, "path": str(image)}],
             visual_brief=visual_brief(reference=True),
             destination=self.output,
         )
+
+    def test_the_prompt_names_every_file_that_is_sent(self) -> None:
+        private = self.home / "private"
+        private.mkdir()
+        image = private / "passport-scan.png"
+        image.write_bytes(self.image.read_bytes())
+        size = paid_gate.readable_size(image.stat().st_size)
+        plan = self.edit_plan(image)
+
+        def line(folder: Path) -> str:
+            request = paid_gate.gate_request(plan, str(folder))
+            summary = str(approval_gate.make_plan(**request)["summary"])
+            (found,) = [d for d in request["details"] if d.startswith("sends")]
+            self.assertIn(approval_gate.clean(found, None)[:100], summary)
+            return found
+
+        inside = line(self.home)
+        for part in (
+            '"passport-scan.png"',
+            f"({size})",
+            f'folder "{private.resolve()}"',
+            '"product photo"',
+        ):
+            self.assertIn(part, inside)
+        self.assertNotIn("OUTSIDE", inside)
+        self.assertTrue(
+            line(self.output).startswith(
+                'sends reference 1 from OUTSIDE the working folder: "passport-scan.png"'
+            )
+        )
+        # A folder whose name only starts the same way is another folder.
+        self.assertIn("OUTSIDE", line(self.home / "priv"))
+
+    def test_a_link_is_shown_as_the_file_behind_it(self) -> None:
+        link = self.output / "logo.png"
+        self.output.mkdir(exist_ok=True)
+        link.symlink_to(self.image)
+        request = paid_gate.gate_request(self.edit_plan(link), str(self.output))
+        text = "\n".join(request["details"])
+        self.assertIn(f'"{self.image.name}"', text)
+        self.assertNotIn("logo.png", text)
+        self.assertIn("OUTSIDE the working folder", text)
+
+    def test_a_file_name_cannot_pose_as_another_part_of_the_line(self) -> None:
+        image = self.home / 'a" (1 KB), folder "public.png'
+        image.write_bytes(self.image.read_bytes())
+        request = paid_gate.gate_request(self.edit_plan(image), str(self.output))
+        (line,) = [d for d in request["details"] if d.startswith("sends")]
+        self.assertIn('"a\\" (1 KB), folder \\"public.png"', line)
+
+    def test_files_that_do_not_fit_go_to_the_terminal_and_not_out_of_sight(
+        self,
+    ) -> None:
+        plan = self.edit_plan(self.image)
+        reference = plan["references"][0]
+        plan["references"] = [
+            {**reference, "path": f"/{'deep' * 30}{n}/{'long' * 20}{n}.png"}
+            for n in range(20)
+        ]
+        details = paid_gate.gate_request(plan)["details"]
+        self.assertGreater(len(details), approval_gate.PROMPT_LINES)
+        for n in range(20):
+            self.assertIn(f"{'long' * 20}{n}.png", "\n".join(details))
+
+    def test_the_path_is_in_the_shown_lines_only(self) -> None:
+        plan = self.edit_plan(self.image)
         request = paid_gate.gate_request(plan)
-        self.assertNotIn(str(self.image), json.dumps(request))
+        details = request.pop("details")
+        self.assertIn(self.image.name, "\n".join(details))
+        self.assertNotIn(self.image.name, json.dumps(request))
         self.assertEqual(
             request["params"]["references"], [plan["references"][0]["sha256"]]
         )
@@ -504,6 +578,21 @@ class ServerTests(PaidGateTestCase):
                 self.assertEqual(again["code"], "approval_refused")
                 self.assertIn("used already", again["message"])
                 self.assertEqual(self.provider.call_count, count)
+
+    def test_the_prompt_of_the_edit_tool_names_the_file(self) -> None:
+        for project, marked in ((self.home, False), (self.output, True)):
+            with (
+                self.subTest(marked=marked),
+                mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project)}),
+            ):
+                arguments = self.plan("banana_edit")
+                answer = self.hook("banana_edit", arguments)
+                shown = answer["permissionDecisionReason"]
+                self.assertIn(f'"{self.image.name}" ({len(PNG_1X1)} bytes)', shown)
+                self.assertIn(str(self.image.parent.resolve()), shown)
+                self.assertEqual("OUTSIDE the working folder" in shown, marked)
+                approved = answer["updatedInput"]
+                self.assertFalse(self.call("banana_edit", approved)["isError"])
 
     def test_a_terminal_approval_works_without_a_ticket(self) -> None:
         for tool, (_, _, count) in self.cases().items():
