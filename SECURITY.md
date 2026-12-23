@@ -366,6 +366,13 @@ as sensitive user data. Migration and active-state readers are bounded to
 regular files, reject symlinked state where supported, and validate closed
 schemas before replacement. Private lock and backup paths are mode-checked on
 POSIX systems.
+
+If another process swaps a preset or an old ledger while Banana moves it, the
+command stops and keeps what it had read. On Linux it gives the original file a
+second name in the private backup folder. Where that is not possible, as on macOS,
+it writes a checked `0600` copy of the bytes it had read. The copy does not carry
+the original's file times or later changes to it.
+
 After a legacy cost ledger or preset has been claimed into its private backup,
 a catchable `KeyboardInterrupt` or `SystemExit` enters phase-aware recovery. If
 publication has not occurred, Banana may atomically publish an independently

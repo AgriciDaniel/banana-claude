@@ -124,7 +124,7 @@ Checked for version 4.0.0 on 2026-12-22:
 | System | State |
 |---|---|
 | Linux (Fedora 45), Python 3.11 and 3.15, Claude Code 2.1.355 | Full offline suite. The approval prompt in real sessions with a fake provider ran once on an earlier build of 4.0.0, not on the final one |
-| macOS | Untested. A CI job for it is new and has not run yet |
+| macOS | CI on 2026-12-22 failed 3 of 498 tests, corrected since. No real session |
 | Windows | WSL untested for this version. Native Windows is not supported |
 | Real Gemini calls | None with this version. The new routes follow Google's documentation |
 

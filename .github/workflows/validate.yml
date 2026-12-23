@@ -116,8 +116,9 @@ jobs:
       - name: Explain local Claude validation gate
         run: echo "Run 'claude plugin validate --strict .' before release; CI never installs or calls Claude or Gemini."
 
-  # These two jobs have never run yet. They were written by reading the code. They
-  # stay out of the required "validate" job until their first green run.
+  # These two jobs first ran on 2026-12-22: Windows passed, macOS failed three tests
+  # that expected a call only Linux has. They are not part of the required
+  # "validate" job.
   macos:
     name: macOS, not required yet
     runs-on: macos-latest
