@@ -1548,6 +1548,59 @@ class McpTests(unittest.TestCase):
         self.assertNotIn(overlarge_integer, result.stdout)
         self.assertEqual(responses[2], {"jsonrpc": "2.0", "id": 46, "result": {}})
 
+    def test_a_refused_argument_is_named_with_what_was_expected(self) -> None:
+        brief = visual_brief()
+        brief["direction"] = {"mode": "wild", "thesis": "t", "signature": "s"}
+        reference = {"path": "a.png", "role": "object", "purpose": "p"}
+        cases: tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...] = (
+            ("banana_plan", {}, ("prompt is required",)),
+            ("banana_plan", {"prompt": 7}, ("prompt", "string")),
+            (
+                "banana_plan",
+                {"prompt": "p", "thinking_level": "low"},
+                ("thinking_level", "minimal, medium, high"),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "size": "4K"},
+                ("not known", "aspect_ratio", "image_size"),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "references": [reference]},
+                ("references[0].disclosure_alias is required",),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "visual_brief": brief},
+                ("visual_brief.direction.avoid is required",),
+            ),
+            (
+                "banana_portfolio_plan",
+                {
+                    "prompts": ["p"],
+                    "models": ["m"],
+                    "visual_brief": visual_brief(),
+                    "workers": 9,
+                },
+                ("workers", "at most 3"),
+            ),
+            ("banana_typeset", {"image": "a.png"}, ("layers", "font_size")),
+        )
+        for tool, arguments, parts in cases:
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(BananaError) as caught:
+                    _validate_tool_arguments(tool, arguments)
+                self.assertEqual(caught.exception.code, "invalid_arguments")
+                for part in parts:
+                    self.assertIn(part, caught.exception.message)
+
+    def test_every_plan_field_says_what_it_is_for(self) -> None:
+        tools = {tool["name"]: tool["inputSchema"] for tool in tool_definitions()}
+        for name in ("banana_plan", "banana_portfolio_plan"):
+            for field, rules in tools[name]["properties"].items():
+                self.assertTrue(rules.get("description"), f"{name}.{field}")
+
     def test_tool_schema_validation_never_reflects_malformed_values(self) -> None:
         private_value = "synthetic-private-tool-value-never-echo"
         cases = (

@@ -196,7 +196,12 @@ edit. How long Google keeps stored requests is in `cost-tracking.md`.
   spelling, identity, geometry, and small text can fail. Look at the picture.
 - Audio input is not supported.
 - Rate limits depend on the project and its tier. Read them in AI Studio instead of
-  guessing.
+  guessing. Google can also limit the spending in any 10 minutes, to $10 on Tier 1
+  and $200 on Tiers 2 and 3. Whether it does depends on the account. The answer is
+  then a 429 ([rate limits](https://aistudio.google.com/docs/rate-limits), read on
+  2026-12-23).
+- Google does not bill a request that ends in an HTTP 4xx or 5xx error
+  ([billing](https://aistudio.google.com/docs/billing), read on 2026-12-23).
 - There is no free tier for these models. A key is free, the calls need billing.
 
 ## Rights and provenance

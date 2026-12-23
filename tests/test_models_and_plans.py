@@ -23,6 +23,7 @@ from banana_core import (
     load_catalog,
     models_supporting_image_size,
     public_plan,
+    validate_reference_paths,
 )
 
 
@@ -334,6 +335,48 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(
             estimate_image_cost("gemini-3-pro-image", "4K", batch=True), 0.12
         )
+
+    def test_a_brief_mismatch_names_each_setting_that_differs(self) -> None:
+        def message(**changes: Any) -> str:
+            request: dict[str, Any] = {
+                "operation": "generate",
+                "prompt": "A quiet product hero.",
+                "visual_brief": supplied_visual_brief(),
+                **changes,
+            }
+            with self.assertRaises(BananaError) as caught:
+                build_plan(**request)
+            self.assertEqual(caught.exception.code, "visual_brief_mismatch")
+            return caught.exception.message
+
+        wide = message(aspect_ratio="16:9", image_size="2K")
+        self.assertIn("output.aspect_ratio must be 16:9", wide)
+        self.assertIn("output.image_size must be 2K", wide)
+        self.assertNotIn("mime_type", wide)
+        self.assertNotIn("references", wide)
+        auto = message(visual_brief=supplied_visual_brief(image_size="auto"))
+        self.assertIn("output.image_size must be 1K", auto)
+
+    def test_reference_errors_name_the_accepted_types_and_the_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "photo.gif"
+            image.write_bytes(b"GIF89a")
+            with self.assertRaises(BananaError) as caught:
+                validate_reference_paths([image], 1)
+            self.assertEqual(caught.exception.code, "unsupported_reference_type")
+            for part in ("PNG", "JPEG", "WebP"):
+                self.assertIn(part, caught.exception.message)
+            for name in ("one.png", "two.png"):
+                (Path(directory) / name).write_bytes(PNG_1X1)
+            with (
+                mock.patch("banana_core.MAX_INLINE_BYTES", len(PNG_1X1) + 5),
+                self.assertRaises(BananaError) as caught,
+            ):
+                validate_reference_paths(
+                    [Path(directory) / "one.png", Path(directory) / "two.png"], 2
+                )
+            self.assertEqual(caught.exception.code, "references_too_large")
+            self.assertIn("together", caught.exception.message)
 
     def test_every_claim_was_reopened_on_the_catalog_date(self) -> None:
         catalog = load_catalog()

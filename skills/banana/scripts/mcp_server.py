@@ -148,6 +148,7 @@ VISUAL_BRIEF_REFERENCE_SCHEMA: dict[str, Any] = {
 
 VISUAL_BRIEF_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "description": "The frozen brief that the user accepted. Needed for an edit, references, Search, a video, a continuation, and a portfolio. Its output and references must match the request.",
     "properties": {
         "schema_version": {"const": "banana.visual-brief.v1"},
         "goal": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -239,6 +240,7 @@ VISUAL_BRIEF_SCHEMA: dict[str, Any] = {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 4096,
+                    "description": "The size itself, such as 1K. Not auto.",
                 },
                 "mime_type": {
                     "type": "string",
@@ -353,30 +355,53 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
         "type": "string",
         "maxLength": MAX_SETTING_LENGTH,
         "default": "1:1",
+        "description": "Width to height, one of the model's ratios in banana_models.",
     },
     "image_size": {
         "type": "string",
         "maxLength": MAX_SETTING_LENGTH,
         "default": "auto",
+        "description": "One of the model's sizes in banana_models. Sets the price. auto is 1K.",
     },
     "references": {
         "type": "array",
         "maxItems": 14,
         "items": REFERENCE_ITEM_SCHEMA,
         "default": [],
+        "description": "Pictures that are sent to Google. The first one is the source of an edit.",
     },
     "visual_brief": VISUAL_BRIEF_SCHEMA,
-    "thinking_level": {"type": "string", "enum": ["minimal", "medium", "high"]},
-    "web_search": {"type": "boolean", "default": False},
-    "image_search": {"type": "boolean", "default": False},
-    "store": {"type": "boolean", "default": False},
+    "thinking_level": {
+        "type": "string",
+        "enum": ["minimal", "medium", "high"],
+        "description": "Leave it out for the model's default. More thinking costs more.",
+    },
+    "web_search": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let the model search the web for current facts. Costs extra per query.",
+    },
+    "image_search": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let the model search for pictures as a reference. Costs extra per query.",
+    },
+    "store": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let Google keep the request, needed only to continue the picture later.",
+    },
     "mime_type": {
         "type": "string",
         "enum": ["image/jpeg", "image/png"],
         "default": "image/jpeg",
         "description": "PNG only where the model supports it.",
     },
-    "output_dir": {"type": "string", "maxLength": MAX_PATH_LENGTH},
+    "output_dir": {
+        "type": "string",
+        "maxLength": MAX_PATH_LENGTH,
+        "description": "Folder for the pictures. Leave it out for the default folder.",
+    },
     "label": {
         "type": "string",
         "default": "image",
@@ -398,8 +423,16 @@ SINGLE_PLAN_PROPERTIES: dict[str, Any] = {
         "default": "auto",
         "description": "Transparent needs mime_type image/png and a model that supports it.",
     },
-    "video_url": {"type": "string", "maxLength": 2048},
-    "previous_interaction_id": {"type": "string", "maxLength": 512},
+    "video_url": {
+        "type": "string",
+        "maxLength": 2048,
+        "description": "Public YouTube link to make a picture from. Not every model takes one.",
+    },
+    "previous_interaction_id": {
+        "type": "string",
+        "maxLength": 512,
+        "description": "The id of a picture made with store true, to continue it. Plan it with operation continue.",
+    },
 }
 
 PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
@@ -408,12 +441,14 @@ PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
         "items": {"type": "string", "maxLength": MAX_PROMPT_CHARS},
         "minItems": 1,
         "maxItems": 3,
+        "description": "One prompt per variant. Each prompt runs on each model.",
     },
     "models": {
         "type": "array",
         "items": {"type": "string", "maxLength": MAX_SETTING_LENGTH},
         "minItems": 1,
         "maxItems": 3,
+        "description": "Model IDs from banana_models.",
     },
     **{
         name: COMMON_PLAN_PROPERTIES[name]
@@ -427,7 +462,13 @@ PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
             "record_prompt",
         )
     },
-    "workers": {"type": "integer", "minimum": 1, "maximum": 3, "default": 3},
+    "workers": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3,
+        "default": 3,
+        "description": "How many requests run at the same time.",
+    },
 }
 
 ADDED_BY_THE_PROMPT = "Added by the permission prompt. Never fill this in."
@@ -489,6 +530,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["generate", "edit", "continue"],
                         "default": "generate",
+                        "description": "edit for banana_edit, the other two for banana_generate.",
                     },
                 },
                 ["prompt"],
@@ -780,6 +822,68 @@ def _schema_value_matches(value: Any, schema: dict[str, Any]) -> bool:
     return True
 
 
+def _expected(schema: dict[str, Any]) -> str:
+    """Say in words what a schema takes."""
+    if "oneOf" in schema:
+        return " or ".join(_expected(item) for item in schema["oneOf"])
+    if "const" in schema:
+        return json.dumps(schema["const"])
+    if "enum" in schema:
+        return f"one of {', '.join(schema['enum'])}"
+    if "required" in schema:
+        return f"an object with {', '.join(schema['required'])}"
+    text = {
+        "array": "a list",
+        "boolean": "true or false",
+        "integer": "a whole number",
+        "number": "a number",
+        "object": "an object",
+        "string": "a string",
+    }[schema["type"]]
+    limits = [
+        f"{words} {schema[key]}{unit}"
+        for key, words, unit in (
+            ("minLength", "at least", " characters"),
+            ("maxLength", "at most", " characters"),
+            ("minItems", "at least", " items"),
+            ("maxItems", "at most", " items"),
+            ("minimum", "at least", ""),
+            ("exclusiveMinimum", "more than", ""),
+            ("maximum", "at most", ""),
+        )
+        if key in schema
+    ]
+    return f"{text}, {' and '.join(limits)}" if limits else text
+
+
+def _schema_problem(value: Any, schema: dict[str, Any], path: str = "") -> str:
+    """Name the first field that does not match. Never repeats what was sent."""
+    if schema.get("type") == "object" and isinstance(value, dict):
+        properties = schema["properties"]
+        if any(field not in properties for field in value):
+            known = [
+                field
+                for field, rules in properties.items()
+                if rules.get("description") != ADDED_BY_THE_PROMPT
+            ]
+            return (
+                f"{path or 'The call'} has a field that is not known. "
+                f"Known fields: {', '.join(known)}"
+            )
+        prefix = f"{path}." if path else ""
+        for field in schema.get("required", []):
+            if field not in value:
+                return f"{prefix}{field} is required"
+        for field, item in value.items():
+            if not _schema_value_matches(item, properties[field]):
+                return _schema_problem(item, properties[field], prefix + field)
+    if schema.get("type") == "array" and isinstance(value, list):
+        for index, item in enumerate(value):
+            if not _schema_value_matches(item, schema["items"]):
+                return _schema_problem(item, schema["items"], f"{path}[{index}]")
+    return f"{path or 'The call'} must be {_expected(schema)}"
+
+
 def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
     schema = next(
         (
@@ -801,7 +905,7 @@ def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
                 )
         raise BananaError(
             "invalid_arguments",
-            "Tool arguments do not match the declared input schema.",
+            f"{_schema_problem(arguments, schema)}. Correct it and try again.",
         )
 
 
