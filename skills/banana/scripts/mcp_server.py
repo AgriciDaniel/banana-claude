@@ -1234,6 +1234,10 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
             result = call_tool(tool_name, arguments)
         except BananaError as exc:
             result = _text_result(exc.as_dict(), is_error=True)
+        except OSError as exc:
+            result = _text_result(
+                _file_access_error(tool_name, exc).as_dict(), is_error=True
+            )
         except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
             result = _text_result(
                 BananaError(
@@ -1244,6 +1248,21 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
             )
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
     return _jsonrpc_error(request_id, -32601, "Method not found.")
+
+
+def _file_access_error(tool_name: str, error: OSError) -> BananaError:
+    """A file problem ends one call. Raised further it would end the server."""
+    message = (
+        "A file or folder could not be opened: "
+        f"{error.strerror or type(error).__name__}. Check the path and its "
+        "permissions, or choose another folder."
+    )
+    if tool_name in {"banana_generate", "banana_edit", "banana_portfolio_generate"}:
+        message += (
+            " Look at the spend page, https://aistudio.google.com/spend, before "
+            "another try: a request may have been sent."
+        )
+    return BananaError("file_access_failed", message)
 
 
 def main() -> int:

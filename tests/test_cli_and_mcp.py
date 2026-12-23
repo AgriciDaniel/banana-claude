@@ -1772,6 +1772,90 @@ class McpTests(unittest.TestCase):
                 call_tool("banana_typeset", arguments)
             self.assertEqual(caught.exception.code, "output_exists")
 
+    def test_a_file_error_in_a_tool_leaves_the_server_running(self) -> None:
+        """An unopenable folder and an overlong name end the call, not the server."""
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "source.png"
+            image.write_bytes(PNG_1X1)
+            outputs = [Path(directory) / f"{'n' * 300}.svg"]
+            closed = Path(directory) / "closed"
+            closed.mkdir()
+            if os.name == "posix" and os.geteuid() != 0:
+                closed.chmod(0)
+                outputs.append(closed / "exact.svg")
+            messages: list[dict[str, Any]] = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18"},
+                },
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            ]
+            for number, output in enumerate(outputs, start=2):
+                arguments = {
+                    "image": str(image),
+                    "text": "Exact copy",
+                    "output": str(output),
+                    "x": 0.1,
+                    "y": 0.5,
+                    "font_size": 0.2,
+                }
+                messages.append(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": number,
+                        "method": "tools/call",
+                        "params": {"name": "banana_typeset", "arguments": arguments},
+                    }
+                )
+            messages.append({"jsonrpc": "2.0", "id": 9, "method": "ping"})
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "mcp_server.py")],
+                    cwd=ROOT,
+                    input="".join(json.dumps(message) + "\n" for message in messages),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=20,
+                )
+            finally:
+                closed.chmod(0o700)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answers = {
+            answer["id"]: answer
+            for answer in map(json.loads, result.stdout.split("\n")[:-1])
+        }
+        self.assertEqual(answers[9]["result"], {})
+        for number in range(2, 2 + len(outputs)):
+            self.assertTrue(answers[number]["result"]["isError"])
+
+    def test_a_file_error_in_a_paid_tool_never_says_that_nothing_was_sent(self) -> None:
+        for definition in tool_definitions():
+            tool = definition["name"]
+            paid = "anthropic/requiresUserInteraction" in definition.get("_meta", {})
+            with (
+                self.subTest(tool=tool),
+                mock.patch.object(mcp_server, "_validate_tool_arguments"),
+                mock.patch.object(
+                    mcp_server, "call_tool", side_effect=PermissionError(13, "Denied")
+                ),
+            ):
+                response = handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool, "arguments": {}},
+                    }
+                )
+                assert response is not None
+                error = json.loads(response["result"]["content"][0]["text"])
+                self.assertEqual(error["code"], "file_access_failed")
+                self.assertIn("Denied", error["message"])
+                self.assertEqual("spend page" in error["message"], paid)
+
     def test_mcp_typeset_supports_ordered_text_and_logo_layers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "source.png"
