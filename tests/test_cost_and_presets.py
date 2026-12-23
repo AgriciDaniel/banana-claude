@@ -12,8 +12,14 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests._support import PNG_1X1, run_python
+from tests._support import (
+    HELD_LINK_AVAILABLE,
+    PNG_1X1,
+    check_intended_recovery,
+    run_python,
+)
 
+import approval_gate
 import cost_tracker
 import presets
 from banana_core import (
@@ -33,6 +39,8 @@ from cost_tracker import (
 )
 from portfolio import build_portfolio_plan, public_portfolio_plan
 from presets import load_preset, presets_directory, validate_preset
+
+from tests.test_local_scripts import run_approved
 
 
 def reference_authority() -> dict[str, str]:
@@ -79,6 +87,15 @@ def portfolio_visual_brief(
 
 class CostLedgerTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "locked-file replacement is POSIX-specific")
+    def test_estimate_shows_no_price_for_a_job_banana_never_sends(self) -> None:
+        result = run_python(
+            "cost_tracker.py", "estimate", "--model", "gemini-nano-banana-3",
+            "--resolution", "1K", "--count", "3", "--batch",
+        )  # fmt: skip
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--batch was removed", result.stderr)
+        self.assertEqual(result.stdout, "")
+
     def test_lock_entry_replacement_aborts_before_ledger_publication(self) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -601,16 +618,14 @@ class CostLedgerTests(unittest.TestCase):
             self.assertNotIn("interaction_id", entry)
             self.assertEqual(entry["interaction_id_sha256"], expected_digest)
 
-    def test_reset_requires_explicit_confirmation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            result = run_python(
-                "cost_tracker.py", "reset", env={"BANANA_HOME": directory}
-            )
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("confirmation_required", result.stderr)
-
 
 class PresetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     @staticmethod
     def valid_preset() -> dict[str, object]:
         return {
@@ -690,7 +705,7 @@ class PresetTests(unittest.TestCase):
                     ("list",),
                     ("show", "studio"),
                     ("create", "new-preset"),
-                    ("delete", "studio", "--confirm"),
+                    ("delete", "studio"),
                 )
                 for command in commands:
                     with self.subTest(layout=layout, command=command[0]):
@@ -743,7 +758,7 @@ class PresetTests(unittest.TestCase):
             refused = run_python("presets.py", *common, env={"BANANA_HOME": directory})
             self.assertEqual(refused.returncode, 1)
             self.assertIn("preset_exists", refused.stderr)
-            replaced = run_python(
+            replaced = run_approved(
                 "presets.py", *common, "--force", env={"BANANA_HOME": directory}
             )
             self.assertEqual(replaced.returncode, 0, replaced.stderr)
@@ -915,7 +930,7 @@ class PresetTests(unittest.TestCase):
             self.assertEqual(rejected.returncode, 1)
             self.assertIn("invalid_preset", rejected.stderr)
 
-    def test_delete_requires_confirmation(self) -> None:
+    def test_delete_requires_approval(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             created = run_python(
                 "presets.py", "create", "studio", env={"BANANA_HOME": directory}
@@ -926,13 +941,12 @@ class PresetTests(unittest.TestCase):
             refused = run_python(
                 "presets.py", "delete", "studio", env={"BANANA_HOME": directory}
             )
-            self.assertEqual(refused.returncode, 1)
+            self.assertEqual(refused.returncode, 3)
             self.assertTrue(active.exists())
-            deleted = run_python(
+            deleted = run_approved(
                 "presets.py",
                 "delete",
                 "studio",
-                "--confirm",
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(deleted.returncode, 0, deleted.stderr)
@@ -954,6 +968,24 @@ class PresetTests(unittest.TestCase):
         "requires descriptor-relative no-replace rename",
     )
     def test_delete_source_substitution_retains_all_observed_inodes(self) -> None:
+        self.check_delete_source_substitution(linked=HELD_LINK_AVAILABLE)
+
+    @unittest.skipUnless(
+        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
+        "requires descriptor-relative no-replace rename",
+    )
+    def test_delete_source_substitution_keeps_a_copy_without_a_link(self) -> None:
+        with patch(
+            "presets._link_held_preset_descriptor_at",
+            side_effect=BananaError(
+                "preset_migration_recovery_unavailable",
+                "No link by open file, as on macOS.",
+            ),
+        ) as link:
+            self.check_delete_source_substitution(linked=False)
+        link.assert_called_once()
+
+    def check_delete_source_substitution(self, *, linked: bool) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
@@ -991,7 +1023,7 @@ class PresetTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=substitute_then_claim,
@@ -1022,13 +1054,12 @@ class PresetTests(unittest.TestCase):
                 (relocated.stat().st_dev, relocated.stat().st_ino),
             )
             intended_recovery = recovery["intended_recovery"]
-            self.assertTrue(intended_recovery["retained"])
-            self.assertEqual(intended_recovery["method"], "held_inode_link")
-            linked_recovery = Path(intended_recovery["path"])
-            self.assertEqual(linked_recovery.read_bytes(), original)
-            self.assertEqual(
-                (linked_recovery.stat().st_dev, linked_recovery.stat().st_ino),
-                (relocated.stat().st_dev, relocated.stat().st_ino),
+            check_intended_recovery(
+                self,
+                intended_recovery,
+                original=original,
+                relocated=relocated,
+                linked=linked,
             )
 
     @unittest.skipUnless(
@@ -1073,7 +1104,7 @@ class PresetTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=unlink_then_claim_foreign,

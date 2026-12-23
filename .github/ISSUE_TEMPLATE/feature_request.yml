@@ -9,6 +9,8 @@ body:
         Thanks for the idea. Give us enough context to understand the user,
         desired outcome, and why the current workflow is insufficient. Never
         include API keys, key-bearing URLs, or unredacted private media.
+        We do not add new third party services, paid APIs, affiliate links, or
+        brand placement.
   - type: textarea
     id: problem
     attributes:

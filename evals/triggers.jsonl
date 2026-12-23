@@ -1,0 +1,24 @@
+{"id": "T001", "should_load": true, "held_out": false, "request": "Make me a header image for our bakery's newsletter, warm morning light, space on the left for text."}
+{"id": "T002", "should_load": true, "held_out": false, "request": "Take this photo of our chair and change only the background to a concrete wall."}
+{"id": "T003", "should_load": true, "held_out": true, "request": "I need a YouTube thumbnail with a shocked robot on it."}
+{"id": "T004", "should_load": true, "held_out": false, "request": "Draw our fox mascot in four poses and make sure it looks like the same fox each time."}
+{"id": "T005", "should_load": true, "held_out": false, "request": "Put the words 'Open from 8 to 18' on this poster, spelled exactly like that."}
+{"id": "T006", "should_load": true, "held_out": true, "request": "Which Gemini picture model should I use for a poster with a lot of small text?"}
+{"id": "T007", "should_load": true, "held_out": false, "request": "Can you make the product shot sharper and show it from the other side?"}
+{"id": "T008", "should_load": true, "held_out": false, "request": "Design a simple logo for a cycling club, transparent background."}
+{"id": "T009", "should_load": true, "held_out": true, "request": "Give me three different looks for the album cover so I can pick one."}
+{"id": "T010", "should_load": true, "held_out": false, "request": "Turn this idea into an infographic picture: how rain becomes tap water."}
+{"id": "T011", "should_load": true, "held_out": false, "request": "The picture you made has six fingers on the left hand. Fix it."}
+{"id": "T012", "should_load": true, "held_out": true, "request": "What would it cost to generate 40 catalogue pictures in 4K with Nano Banana?"}
+{"id": "T013", "should_load": false, "held_out": false, "request": "Our product pictures are 4 MB each and the shop loads slowly. Check the page."}
+{"id": "T014", "should_load": false, "held_out": false, "request": "Plot last year's revenue by month as a bar chart."}
+{"id": "T015", "should_load": false, "held_out": true, "request": "Cut the first ten seconds from this clip and add captions."}
+{"id": "T016", "should_load": false, "held_out": false, "request": "Build a landing page with a big hero section in HTML."}
+{"id": "T017", "should_load": false, "held_out": false, "request": "Pull all the pictures out of this PDF."}
+{"id": "T018", "should_load": false, "held_out": true, "request": "Add a title slide with our logo to the deck."}
+{"id": "T019", "should_load": false, "held_out": false, "request": "Write alt text for the images on our homepage."}
+{"id": "T020", "should_load": false, "held_out": false, "request": "Write a post about how to photograph food with a phone."}
+{"id": "T021", "should_load": false, "held_out": true, "request": "Resize every PNG in this folder to 800 pixels wide with a shell script."}
+{"id": "T022", "should_load": false, "held_out": false, "request": "Center this image inside the div, it sticks to the left."}
+{"id": "T023", "should_load": false, "held_out": false, "request": "Who painted the Night Watch, and in what year?"}
+{"id": "T024", "should_load": false, "held_out": true, "request": "What does Claude charge for reading an image?"}

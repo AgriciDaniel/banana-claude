@@ -4,9 +4,9 @@
 
 | Version | Supported |
 |---------|-----------|
-| 3.1.x   | Yes       |
-| 3.0.x   | Yes       |
-| < 3.0   | No        |
+| 4.0.x   | Yes       |
+| 3.1.x   | Security fixes only |
+| < 3.1   | No        |
 
 ## Reporting a Vulnerability
 
@@ -36,14 +36,16 @@ redacted logs. If a credential was exposed, revoke it before reporting.
 ## Scope
 
 This policy covers the plugin manifest, bundled MCP server, skill, agents,
-scripts, installer, tests, and documentation. Google's Gemini API and optional
+hooks, scripts, installer, tests, and documentation. Google's Gemini API and optional
 third-party adapters remain outside this repository's control, but an unsafe
 integration or credential-handling defect in Banana Claude is in scope.
 
 ## Credential design
 
 The recommended plugin path declares the Gemini key as sensitive Claude Code
-user configuration and injects it only into the bundled MCP process. Direct
+user configuration. Claude Code stores it, sets it in the environment of the
+bundled MCP process, and exports it to the plugin's hook processes, as it does
+with every plugin option. Banana's hooks do not read it. Direct
 scripts read `GEMINI_API_KEY` from the environment. They do not accept key
 arguments or put a key in a request URL. The standalone runtime deliberately
 ignores `GOOGLE_API_KEY` and `GOOGLE_AI_API_KEY` so an ambient generic Google
@@ -53,11 +55,11 @@ Public 1.4.1 and 2.1.0 installers could store `GOOGLE_AI_API_KEY` directly in
 the `nanobanana-mcp` member of `~/.claude/settings.json` and launch the unpinned
 `npx -y @ycse/nanobanana-mcp` package. They could also place obsolete `banana`
 or `nano-banana` skills under `~/.claude/skills`. Version 3 provides a redacted,
-read-only legacy scan and an explicit fingerprint-confirmed remediation. The
+read-only legacy scan and a remediation that a person has to approve. The
 scan reports only whether a credential exists, never its value. Cleanup backs
 up the exact settings bytes before removing only that obsolete MCP member and
 moves recognized old skill directories to recoverable backups. It refuses
-unsafe file types and a changed confirmation. Credential inspection traverses
+unsafe file types and a state that changed after the plan. Credential inspection traverses
 the complete bounded JSON value without a fail-open nesting cutoff. Skill-tree
 fingerprints include bounded regular-file bytes and are rechecked after the
 move and immediately before success. Partial skill moves are never
@@ -66,8 +68,8 @@ report. Settings recovery can exclusively republish a copy from the held exact
 backup, but it never replaces a competing settings entry. Because deletion
 cannot retract a key from
 backups, shell history, logs, or prior process access, affected users must
-revoke or rotate it in Google AI Studio before paid use. Automated
-confirmation fails closed on platforms without the required descriptor-relative
+revoke or rotate it in Google AI Studio before paid use. Remediation
+fails closed on platforms without the required descriptor-relative
 filesystem operations; redacted scan and dry-run remain available there.
 
 Before paid use, configure a project-level monthly spend cap in AI Studio.
@@ -86,30 +88,97 @@ approval. Paid Interactions stored with `store: true` use Google's documented
 Banana cannot inspect the active project setting and must disclose that
 uncertainty.
 
-Approval IDs are short-lived, single-use capabilities. Banana stores only their
-hashes in `${BANANA_HOME}/approvals.json`, consumes them before provider I/O,
-and binds them to the canonical visual-brief hash, exact prompt, model,
-references, their safe disclosure aliases and authority statements, endpoint,
-output, estimate, and privacy
-settings. They prevent drift and replay, but they are not proof that a human
-reviewed the plan. Edit, uploaded-reference, Search, video, stored-continuation,
-and portfolio plans require a supplied closed `banana.visual-brief.v1` object.
-Only a simple one-shot generation can use the disclosed `planner_minimal`
-brief. In Claude Code 2.1.199 or newer, the three paid MCP tools are
-marked `anthropic/requiresUserInteraction`, which forces an interactive host
-decision even under allow rules, Auto, or Bypass modes and denies execution
-when an answer cannot be collected. Direct standalone scripts do not inherit
-that host boundary. Do not publish a live approval ID in an issue or log.
+## Approvals
 
-Output MIME selection and the resolved provider response-format object are
-approval-bound. A redacted local Interactions probe using `gemini-3-pro-image`
-was reported on 2026-08-28 as rejecting PNG; it did not directly test
-`gemini-3.1-flash-image` or `gemini-nano-banana-2.1`. The current Interactions
-reference lists only JPEG, and the generateContent `ImageResponseFormat` enum
-exposes only `IMAGE_JPEG`. No durable probe-response digest is packaged. Every
-PNG output plan therefore fails locally before the key is read or any network
-call is made. PNG remains valid for checked input references and local
-post-processing.
+Before a paid call, and before a command deletes or replaces your data, the code
+asks for a person's approval of exactly that action. It does not rely on what the
+model was told.
+
+The approval step stops a mistaken agent. It does not stop an agent that is told
+to get past it. Every program that runs with your user rights, and so every
+command an agent may run without asking you, could start the approval hook
+itself, read the approval key in `~/.local/state/skill-approvals`, or open a
+terminal of its own and approve there. This matters in bypass mode, in auto
+mode, and when you have allowed `python3`, `bash`, `script` or reading files in
+that folder in general. So do not put those on your allow list, read the prompt
+before you say yes, and use bypass mode only where a paid, public or deleting
+action could do no harm.
+
+| Promise | Enforced in | Tested in |
+|---|---|---|
+| A paid call needs an approval of exactly this plan | `approval_gate.py` (`authorize`), called by `mcp_server.py`, `generate.py`, `edit.py`, `portfolio.py` through `paid_gate.py` | `tests/test_paid_gate.py`, `tests/gate/` |
+| So does deleting or replacing your data | the same gate in `cost_tracker.py`, `presets.py`, `typeset.py`, `legacy_cleanup.py` | their test files |
+| The person sees action, price, and target first | `hooks/hooks.json`, `approval_mcp.py`, `approval_gate.py hook` | `tests/test_paid_gate.py`, `tests/gate/` |
+| One approval, one use, 15 minutes, no changed field | `approval_gate.py` | `tests/gate/` |
+| The key never appears in a command, URL, file, or message | `banana_core.py`, `plugin.json` (`sensitive`) | `tests/test_interactions_client.py`, `tests/test_cli_and_mcp.py` |
+
+How it works:
+
+* A plan is stored with its exact values. In default and auto mode, Claude Code's
+  permission prompt shows the plan. A yes adds a one-time ticket, and the server
+  or script uses it up before it contacts Google.
+* In bypass mode, with `claude -p`, and without hooks there is no prompt, and the
+  hook gives no approval. You can approve the plan yourself with the printed
+  `approval_gate.py approve <id>`. Use your own terminal window for that, not
+  `!` inside a session.
+* Plans, tickets, and the key that signs them are in
+  `~/.local/state/skill-approvals`, readable only by you. If that folder or the key
+  is open to others, the gate refuses and says what to delete. Other plugins with the
+  same gate use the same folder. A plan expires after 15 minutes. Its file holds
+  the prompt and, for scripts, the command line, and is deleted after two days by
+  the next plan.
+* The three paid tools also carry `anthropic/requiresUserInteraction`, so Claude
+  Code asks even when an allow rule covers them. That is a second layer.
+
+* The hook looks at shell commands that name the gate, at the three paid tools, and
+  at the path of each file write, to keep writes out of the approval folder.
+* The server and every documented command start with `python3 -I`, and an approved
+  run keeps that. If you start a script without `-I`, Python also loads code from
+  `PYTHONPATH` and your user site folder, in the plan and in the approved run.
+
+What it does not cover:
+
+* An agent that is told to get past it, as said above.
+* The approval covers the shown request. It says nothing about whether the
+  picture will be good or what Google's final bill will be.
+* Do not post a plan ID or ticket in an issue or log.
+
+Edits, uploads, Search, video, stored continuation, and portfolios need a
+supplied `banana.visual-brief.v1` object. Only a simple one-shot picture may use
+the disclosed `planner_minimal` brief.
+
+## What a hijacked session could reach
+
+Pictures, Search results, presets, and pasted text can carry instructions meant
+for the model. The two agents that read them, `visual-architect` and
+`visual-critic`, have only the Read tool: no shell, no network tool, no key.
+They could still read other files that Claude Code lets them read, or give a
+false report.
+
+The main session is different. It reads the same material and has whatever tools
+you gave it. The approval step is no wall against it. A hijacked session with Bash
+could reach:
+
+* **The approval itself**, in the three ways named under [Approvals](#approvals).
+* **The Gemini key.** In a standalone install it is in the shell environment. The
+  plugin keeps it out of there, so it does not leak by accident. But Claude Code
+  has to store it: in the macOS Keychain, and on Linux and other systems without a
+  supported keychain in the file `~/.claude/.credentials.json`
+  ([source](https://code.claude.com/docs/en/settings-reference#pluginconfigs),
+  read 2026-12-22). A session with Bash runs as you and could read that file.
+* **Every other file you can read or change**, your pictures, ledger, and presets
+  included.
+
+Someone with the key can call Google without Banana and without your yes. So the
+real limit is the spend cap in Google AI Studio. Set one in both cases, and use a
+key of a project that is only for pictures.
+
+## Output and stored data
+
+The output format and the provider's response-format object are part of the
+approved plan. PNG output is offered only where Google documents it, on Nano
+Banana 3. Other PNG plans fail before the key is read. The dated sources are in
+`skills/banana/references/models.json`.
 
 The public approval plan exposes the exact compiled prompt and normalized brief
 transiently so the user can review the data transfer and visual contract. Raw
@@ -126,7 +195,11 @@ Reference inputs are restricted to supported image suffixes, checked against
 their file signatures, hashed during planning, and rechecked before upload. Each
 upload also requires a non-sensitive, user-recognizable `disclosure_alias`.
 Banana does not derive that alias from an absolute path or basename, and it does
-not send the alias as provider prompt text. The brief separately requires the
+not send the alias as provider prompt text. The approval text names the file name,
+size, and folder of every reference, after links are followed, and marks a file
+outside the working folder. Read these and not the alias: the model writes the
+alias. The path stays on your computer, in the plan file and in the Claude
+session, and is never sent to Google. The brief separately requires the
 user's explicit authority classification for rights or license, likeness,
 private/customer media, endorsement or representation, intended use, and
 provider transmission. Missing authority remains unresolved and fails before
@@ -138,7 +211,7 @@ snapshot. If a reference changes while the item plans are being built, the
 entire portfolio plan fails before an approval is issued.
 Grounding citations, links, and Search Suggestions are returned transiently to
 the initiating user and are not stored in metadata or the cost ledger.
-Provider JSON responses are limited to 128 MiB in memory, and provider error
+Provider JSON responses are limited to 512 MiB in memory, and provider error
 bodies to 1 MiB. An oversized response fails closed without writing an
 artifact. Persisted usage metadata is a closed set of Google's documented,
 bounded integer token counts plus at most eight per-modality entries per
@@ -183,9 +256,9 @@ directory descriptors and fails closed when the host or filesystem lacks that
 primitive. A private temporary path can remain after a pre-publication failure;
 the error identifies it and requires an inode check before manual removal.
 
-Before issuing an approval capability, Banana proves publication support in the
-selected output directory. Execution reacquires the capability before approval
-consumption and retains that verified directory descriptor through provider I/O
+Before writing a plan, Banana proves publication support in the
+selected output directory. Execution reacquires the capability before the
+approval is used up and retains that verified directory descriptor through provider I/O
 and artifact publication. A later pathname swap therefore cannot redirect a
 successful response. First use atomically moves one held regular-file inode to
 the fixed private capability-receipt name, syncs the directory, and verifies the
@@ -201,11 +274,11 @@ identity-bound recovery details. This proof currently depends on Linux
 `renameat2(RENAME_NOREPLACE)` or macOS `renameatx_np(RENAME_EXCL)` and therefore
 fails closed on unsupported hosts or filesystems.
 
-Approval and cost state use stable sidecar locks. The public lock entry is
+Cost state uses stable sidecar locks. The public lock entry is
 rebound to the held descriptor after the operating-system lock is acquired and
-at transaction boundaries. Registry and ledger commits also compare the
-destination inode with the identity read before publication. A replaced lock,
-registry, or ledger aborts without accepting or overwriting the competing
+at transaction boundaries. Ledger commits also compare the
+destination inode with the identity read before publication. A replaced lock
+or ledger aborts without accepting or overwriting the competing
 entry.
 
 Every provider attempt receives a non-secret, approval-bound `attempt_sha256`.
@@ -233,6 +306,10 @@ marker only when it is valid JSON with `name` equal to `banana-claude` and a
 non-empty string `version`. This prevents accidental overwrite or removal of an
 unrelated directory. It is not an authentication or integrity mechanism, so
 inspect the installed source when trust matters.
+Backups and uninstalled copies go to `~/.claude/banana-backups`. Up to 3.1.0 they
+stayed in `~/.claude/skills`, where Claude Code loads them, and a 3.x copy pays
+without a person's approval. The installer and `doctor.py` name such copies and
+move them only after a typed yes in a terminal.
 Backup and uninstall operations hold the reviewed directory and both parents,
 verify that their public paths retain the captured identities, and use an
 atomic no-replace rename. Installation creates its stage on the destination
@@ -274,8 +351,8 @@ Standalone installation and uninstall do not create, inspect, chmod, or remove
 creates only the private path it needs. This keeps a skill lifecycle operation
 from following or changing an unrelated state symlink or non-directory node.
 
-The 1.4.1 state migrations are explicit two-step local operations. Dry runs do
-not write or call Google. Confirmation is fingerprint-bound, atomically moves
+The 1.4.1 state migrations are local and need an approval. Dry runs do
+not write or call Google. The approval is bound to the fingerprint of the old file. The migration atomically moves
 the exact source to a private byte-for-byte backup, revalidates it, and publishes
 the migrated state only if the active path remains unclaimed. On POSIX, source
 and backup parents remain held by non-following directory descriptors through
@@ -289,6 +366,13 @@ as sensitive user data. Migration and active-state readers are bounded to
 regular files, reject symlinked state where supported, and validate closed
 schemas before replacement. Private lock and backup paths are mode-checked on
 POSIX systems.
+
+If another process swaps a preset or an old ledger while Banana moves it, the
+command stops and keeps what it had read. On Linux it gives the original file a
+second name in the private backup folder. Where that is not possible, as on macOS,
+it writes a checked `0600` copy of the bytes it had read. The copy does not carry
+the original's file times or later changes to it.
+
 After a legacy cost ledger or preset has been claimed into its private backup,
 a catchable `KeyboardInterrupt` or `SystemExit` enters phase-aware recovery. If
 publication has not occurred, Banana may atomically publish an independently

@@ -14,9 +14,12 @@ from unittest.mock import patch
 
 from tests._support import run_python
 
+import approval_gate
 import cost_tracker
 from banana_core import BananaError, _atomic_write_at, _exclusive_rename_at
 from cost_tracker import ledger_path, load_ledger
+
+from tests.test_local_scripts import run_approved
 
 SECRET_PROMPTS = (
     "private launch concept alpha",
@@ -93,6 +96,12 @@ def write_active(home: Path, value: dict[str, Any]) -> bytes:
 
 
 class CostMigrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     def test_active_schema_normalizes_and_rewrites_raw_interaction_identifier(
         self,
     ) -> None:
@@ -359,30 +368,27 @@ class CostMigrationTests(unittest.TestCase):
             self.assertIn("corrupt_cost_ledger", summary.stderr)
             self.assertEqual((home / "costs.json").read_bytes(), original)
 
-    def test_confirmation_is_bound_to_current_source_bytes(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+    def test_a_write_between_preparation_and_lock_is_refused(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
+        ):
             home = Path(directory)
-            original = write_legacy(home)
-            reviewed = run_python(
-                "cost_tracker.py",
-                "migrate-v1",
-                "--dry-run",
-                env={"BANANA_HOME": directory},
-            )
-            self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
-            fingerprint = json.loads(reviewed.stdout)["migration_fingerprint"]
-            changed = original + b"\n"
-            (home / "costs.json").write_bytes(changed)
+            changed = write_legacy(home) + b"\n"
+            original_lock = cost_tracker.ledger_lock
 
-            rejected = run_python(
-                "cost_tracker.py",
-                "migrate-v1",
-                "--confirm",
-                fingerprint,
-                env={"BANANA_HOME": directory},
-            )
-            self.assertEqual(rejected.returncode, 1)
-            self.assertIn("migration_confirmation_mismatch", rejected.stderr)
+            def write_then_lock() -> Any:
+                (home / "costs.json").write_bytes(changed)
+                return original_lock()
+
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
+            with (
+                patch("cost_tracker.ledger_lock", side_effect=write_then_lock),
+                self.assertRaises(BananaError) as caught,
+            ):
+                cost_tracker.cmd_migrate_v1(args)
+
+            self.assertEqual(caught.exception.code, "migration_confirmation_mismatch")
             self.assertEqual((home / "costs.json").read_bytes(), changed)
             self.assertFalse((home / "backups").exists())
 
@@ -408,11 +414,9 @@ class CostMigrationTests(unittest.TestCase):
             self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
             fingerprint = json.loads(reviewed.stdout)["migration_fingerprint"]
 
-            migrated = run_python(
+            migrated = run_approved(
                 "cost_tracker.py",
                 "migrate-v1",
-                "--confirm",
-                fingerprint,
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(migrated.returncode, 0, migrated.stderr)
@@ -549,14 +553,11 @@ class CostMigrationTests(unittest.TestCase):
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
-            fingerprint = json.loads(reviewed.stdout)["migration_fingerprint"]
 
             def confirm(_index: int) -> tuple[int, str, str]:
-                result = run_python(
+                result = run_approved(
                     "cost_tracker.py",
                     "migrate-v1",
-                    "--confirm",
-                    fingerprint,
                     env={"BANANA_HOME": directory},
                 )
                 return result.returncode, result.stdout, result.stderr
@@ -583,8 +584,6 @@ class CostMigrationTests(unittest.TestCase):
             home = Path(directory)
             path = home / "costs.json"
             original = write_legacy(home)
-            proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             competing = b'{"legacy_writer":"new bytes"}\n'
             original_publish = _atomic_write_at
 
@@ -614,9 +613,7 @@ class CostMigrationTests(unittest.TestCase):
                     expected_directory=expected_directory,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._atomic_write_at",
                 side_effect=recreate_then_publish,
@@ -651,8 +648,6 @@ class CostMigrationTests(unittest.TestCase):
             home = Path(directory)
             path = home / "costs.json"
             original = write_legacy(home)
-            proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             held_original = home / "held-original.json"
             foreign = b'{"foreign":"replacement"}\n'
             real_rename = _exclusive_rename_at
@@ -688,9 +683,7 @@ class CostMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._exclusive_rename_at",
                 side_effect=substitute_then_claim,
@@ -731,8 +724,6 @@ class CostMigrationTests(unittest.TestCase):
             home = Path(directory)
             path = home / "costs.json"
             original = write_legacy(home)
-            proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             foreign = b'{"foreign":"replacement"}\n'
             real_rename = _exclusive_rename_at
             substituted = False
@@ -757,9 +748,7 @@ class CostMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._exclusive_rename_at",
                 side_effect=replace_then_claim,
@@ -799,8 +788,6 @@ class CostMigrationTests(unittest.TestCase):
             root = Path(directory)
             home = root / "home"
             original = write_legacy(home)
-            proposal = cost_tracker._migration_proposal(original, home / "costs.json")
-            fingerprint = proposal["migration_fingerprint"]
             moved_home = root / "held-home"
             original_rename = _exclusive_rename_at
             swapped = False
@@ -823,9 +810,7 @@ class CostMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._exclusive_rename_at",
                 side_effect=swap_source_parent,
@@ -856,8 +841,6 @@ class CostMigrationTests(unittest.TestCase):
         ):
             home = Path(directory)
             original = write_legacy(home)
-            proposal = cost_tracker._migration_proposal(original, home / "costs.json")
-            fingerprint = proposal["migration_fingerprint"]
             backup_directory = home / "backups"
             moved_backup = home / "held-backups"
             original_rename = _exclusive_rename_at
@@ -881,9 +864,7 @@ class CostMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._exclusive_rename_at",
                 side_effect=swap_backup_parent,
@@ -911,19 +892,10 @@ class CostMigrationTests(unittest.TestCase):
             alias = home / "costs-alias.json"
             os.link(source, alias)
             original_mode = stat.S_IMODE(source.stat().st_mode)
-            reviewed = run_python(
-                "cost_tracker.py",
-                "migrate-v1",
-                "--dry-run",
-                env={"BANANA_HOME": directory},
-            )
-            fingerprint = json.loads(reviewed.stdout)["migration_fingerprint"]
 
-            confirmed = run_python(
+            confirmed = run_approved(
                 "cost_tracker.py",
                 "migrate-v1",
-                "--confirm",
-                fingerprint,
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(confirmed.returncode, 1)
@@ -934,24 +906,20 @@ class CostMigrationTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(source.stat().st_mode), original_mode)
             self.assertFalse((home / "backups").exists())
 
-    def test_migrate_v1_requires_exactly_one_review_or_confirmation_mode(self) -> None:
+    def test_migrate_v1_without_options_only_makes_a_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            write_legacy(Path(directory))
-            missing = run_python(
+            home = Path(directory)
+            original = write_legacy(home)
+            planned = run_python(
                 "cost_tracker.py",
                 "migrate-v1",
                 env={"BANANA_HOME": directory},
             )
-            both = run_python(
-                "cost_tracker.py",
-                "migrate-v1",
-                "--dry-run",
-                "--confirm",
-                "not-a-fingerprint",
-                env={"BANANA_HOME": directory},
-            )
-            self.assertEqual(missing.returncode, 2)
-            self.assertEqual(both.returncode, 2)
+            self.assertEqual(planned.returncode, 3)
+            for prompt in SECRET_PROMPTS:
+                self.assertNotIn(prompt, planned.stdout)
+            self.assertEqual((home / "costs.json").read_bytes(), original)
+            self.assertFalse((home / "backups").exists())
 
     @unittest.skipUnless(
         os.name != "nt" and hasattr(os, "O_DIRECTORY"),
@@ -967,8 +935,6 @@ class CostMigrationTests(unittest.TestCase):
             home = Path(directory)
             original = write_legacy(home)
             path = home / "costs.json"
-            proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             interrupted = False
 
             def rename_then_interrupt(
@@ -988,9 +954,7 @@ class CostMigrationTests(unittest.TestCase):
                     interrupted = True
                     raise KeyboardInterrupt("interrupt after successful ledger claim")
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._exclusive_rename_at",
                 side_effect=rename_then_interrupt,
@@ -1034,7 +998,6 @@ class CostMigrationTests(unittest.TestCase):
                 original = write_legacy(home)
                 path = home / "costs.json"
                 proposal = cost_tracker._migration_proposal(original, path)
-                fingerprint = proposal["migration_fingerprint"]
                 original_read = cost_tracker._bounded_descriptor_read
                 reads = 0
 
@@ -1056,9 +1019,7 @@ class CostMigrationTests(unittest.TestCase):
                         message=message,
                     )
 
-                args = cost_tracker.build_parser().parse_args(
-                    ["migrate-v1", "--confirm", fingerprint]
-                )
+                args = cost_tracker.build_parser().parse_args(["migrate-v1"])
                 with patch(
                     "cost_tracker._bounded_descriptor_read",
                     side_effect=interrupt_post_claim,
@@ -1105,7 +1066,6 @@ class CostMigrationTests(unittest.TestCase):
             original = write_legacy(home)
             path = home / "costs.json"
             proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             expected_active = cost_tracker._active_ledger_bytes(
                 proposal["proposed_ledger"]
             )
@@ -1130,9 +1090,7 @@ class CostMigrationTests(unittest.TestCase):
                     message=message,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with patch(
                 "cost_tracker._bounded_descriptor_read",
                 side_effect=interrupt_active_verification,
@@ -1165,8 +1123,6 @@ class CostMigrationTests(unittest.TestCase):
             home = Path(directory)
             original = write_legacy(home)
             path = home / "costs.json"
-            proposal = cost_tracker._migration_proposal(original, path)
-            fingerprint = proposal["migration_fingerprint"]
             competing = b'{"competing":"active ledger"}\n'
             original_read = cost_tracker._bounded_descriptor_read
             original_publish = _atomic_write_at
@@ -1216,9 +1172,7 @@ class CostMigrationTests(unittest.TestCase):
                     expected_directory=expected_directory,
                 )
 
-            args = cost_tracker.build_parser().parse_args(
-                ["migrate-v1", "--confirm", fingerprint]
-            )
+            args = cost_tracker.build_parser().parse_args(["migrate-v1"])
             with (
                 patch(
                     "cost_tracker._bounded_descriptor_read",

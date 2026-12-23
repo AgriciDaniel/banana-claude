@@ -13,9 +13,9 @@ from unittest import mock
 from tests._support import PNG_1X1
 
 from banana_core import (
+    CATALOG_PATH,
     MAX_JSON_NESTING_DEPTH,
     BananaError,
-    build_generate_content_payload,
     build_interaction_payload,
     build_plan,
     enforce_json_nesting_limit,
@@ -131,12 +131,13 @@ class JsonBoundaryTests(unittest.TestCase):
 class CatalogTests(unittest.TestCase):
     def test_catalog_has_current_routes_and_verification_date(self) -> None:
         catalog = load_catalog()
-        self.assertEqual(catalog["verified_on"], "2026-10-20")
-        self.assertEqual(catalog["default_model"], "gemini-nano-banana-2.1")
+        self.assertEqual(catalog["verified_on"], "2026-12-22")
+        self.assertEqual(catalog["default_model"], "gemini-nano-banana-3")
         self.assertEqual(
             set(catalog["models"]),
             {
                 "gemini-3.1-flash-lite-image",
+                "gemini-nano-banana-3",
                 "gemini-nano-banana-2.1",
                 "gemini-3-pro-image",
                 "gemini-3.1-flash-image",
@@ -149,19 +150,21 @@ class CatalogTests(unittest.TestCase):
             catalog["models"]["gemini-3.1-flash-image"]["shutdown_date_announced"]
         )
         self.assertIn("gemini-2.5-flash-image", catalog["retired_model_ids"])
+        self.assertEqual(set(catalog["api_profiles"]), {"interactions"})
         self.assertEqual(
-            catalog["models"]["gemini-3.1-flash-lite-image"]["api_surface"],
-            "generate_content",
+            {model["api_surface"] for model in catalog["models"].values()},
+            {"interactions"},
         )
         self.assertEqual(
-            catalog["models"]["gemini-nano-banana-2.1"]["api_surface"], "interactions"
+            catalog["models"]["gemini-nano-banana-3"]["image_sizes"],
+            ["1K", "2K", "4K", "8K"],
+        )
+        self.assertEqual(
+            len(catalog["models"]["gemini-nano-banana-3"]["aspect_ratios"]), 14
         )
         self.assertEqual(
             catalog["models"]["gemini-nano-banana-2.1"]["image_sizes"],
             ["1K", "2K", "4K"],
-        )
-        self.assertEqual(
-            catalog["models"]["gemini-3.1-flash-image"]["api_surface"], "interactions"
         )
         self.assertEqual(
             catalog["models"]["gemini-3-pro-image"]["default_image_size"], "1K"
@@ -190,26 +193,11 @@ class CatalogTests(unittest.TestCase):
             ],
             "client_path_not_validated",
         )
-        lite_video_docs = catalog["models"]["gemini-3.1-flash-lite-image"]["features"][
-            "video_input_documentation"
-        ]
-        self.assertFalse(lite_video_docs["provider_documentation_conflict"])
-        self.assertIn("rejects Lite video", lite_video_docs["note"])
-        self.assertIn("Nano Banana 2.1", lite_video_docs["note"])
-        default_features = catalog["models"]["gemini-nano-banana-2.1"]["features"]
-        self.assertTrue(default_features["video_input"])
-        self.assertTrue(default_features["provider_video_input_documented"])
-        self.assertEqual(default_features["video_input_policy"], "enabled")
-        self.assertNotIn("video_input_documentation", default_features)
-        self.assertNotIn(
-            "pricing_documentation", catalog["models"]["gemini-nano-banana-2.1"]
-        )
-        self.assertIn(
-            "nano-banana-2-1-video-input",
-            catalog["models"]["gemini-nano-banana-2.1"]["evidence_claim_ids"][
-                "features"
-            ],
-        )
+        for general_model in ("gemini-nano-banana-3", "gemini-nano-banana-2.1"):
+            features = catalog["models"][general_model]["features"]
+            self.assertTrue(features["video_input"])
+            self.assertTrue(features["provider_video_input_documented"])
+            self.assertEqual(features["video_input_policy"], "enabled")
         flash = catalog["models"]["gemini-3.1-flash-image"]
         self.assertTrue(flash["features"]["video_input"])
         self.assertEqual(flash["features"]["video_input_policy"], "enabled")
@@ -224,14 +212,18 @@ class CatalogTests(unittest.TestCase):
                 for model_id, model_info in catalog["models"].items()
                 if model_info["features"]["video_input"]
             ],
-            ["gemini-nano-banana-2.1", "gemini-3.1-flash-image"],
+            [
+                "gemini-nano-banana-3",
+                "gemini-nano-banana-2.1",
+                "gemini-3.1-flash-image",
+            ],
         )
         self.assertTrue(
             {
-                "https://ai.google.dev/gemini-api/docs/image-generation",
-                "https://ai.google.dev/gemini-api/docs/generate-content/image-generation",
-                "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-                "https://ai.google.dev/gemini-api/docs/changelog",
+                "https://aistudio.google.com/docs/image-generation",
+                "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+                "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+                "https://aistudio.google.com/docs/changelog",
             }.issubset(catalog["sources"])
         )
         self.assertEqual(
@@ -240,30 +232,24 @@ class CatalogTests(unittest.TestCase):
             ],
             "minimal",
         )
-        self.assertTrue(
-            catalog["models"]["gemini-3.1-flash-lite-image"]["features"][
-                "thinking_default_documentation_conflict"
-            ]
-        )
         self.assertEqual(
             catalog["models"]["gemini-3.1-flash-image"]["features"]["thinking_default"],
             "minimal",
         )
         self.assertEqual(
-            catalog["models"]["gemini-3.1-flash-image"]["output_mime_types"],
-            ["image/jpeg"],
+            {
+                model_id: (model["output_mime_types"], model["background_options"])
+                for model_id, model in catalog["models"].items()
+                if model["output_mime_types"] != ["image/jpeg"]
+                or model["background_options"] != ["auto"]
+            },
+            {
+                "gemini-nano-banana-3": (
+                    ["image/jpeg", "image/png"],
+                    ["auto", "opaque", "transparent"],
+                )
+            },
         )
-        self.assertEqual(
-            catalog["models"]["gemini-3-pro-image"]["output_mime_types"],
-            ["image/jpeg"],
-        )
-        self.assertEqual(
-            catalog["models"]["gemini-3.1-flash-lite-image"]["output_mime_types"],
-            ["image/jpeg"],
-        )
-        mime_docs = catalog["api_profiles"]["interactions"]["output_mime_documentation"]
-        self.assertTrue(mime_docs["png_conflict"])
-        self.assertEqual(mime_docs["reported_probe_on"], "2026-08-28")
 
     def test_catalog_separates_provider_limits_from_banana_policy(self) -> None:
         catalog = load_catalog()
@@ -307,34 +293,6 @@ class CatalogTests(unittest.TestCase):
                     self.assertTrue(group_claim_ids, msg=f"{model_id}: {group}")
                     self.assertTrue(set(group_claim_ids).issubset(claim_ids))
 
-        probe_claim = "interactions-png-rejection-probe"
-        interactions = catalog["api_profiles"]["interactions"]
-        interactions_probe = interactions["reported_live_probe"]
-        self.assertEqual(interactions_probe["model"], "gemini-3-pro-image")
-        self.assertNotIn("accepted_models", interactions_probe)
-        flash_claims = catalog["models"]["gemini-3.1-flash-image"][
-            "evidence_claim_ids"
-        ]["api_surface_and_output_format"]
-        pro_claims = catalog["models"]["gemini-3-pro-image"]["evidence_claim_ids"][
-            "api_surface_and_output_format"
-        ]
-        self.assertNotIn(probe_claim, flash_claims)
-        self.assertIn(probe_claim, pro_claims)
-
-        flash_public = public_plan(
-            build_plan(
-                operation="generate",
-                prompt="Flash probe-attribution boundary",
-                model="gemini-3.1-flash-image",
-            )
-        )
-        public_probe = flash_public["api_profile_reported_live_probe"]
-        self.assertEqual(public_probe["model"], "gemini-3-pro-image")
-        self.assertNotIn(
-            "gemini-3.1-flash-image",
-            json.dumps(public_probe, sort_keys=True),
-        )
-
         for profile_name, profile in catalog["api_profiles"].items():
             with self.subTest(api_profile=profile_name):
                 routed_models = [
@@ -346,10 +304,6 @@ class CatalogTests(unittest.TestCase):
                 for group_claim_ids in profile["evidence_claim_ids"].values():
                     self.assertTrue(group_claim_ids)
                     self.assertTrue(set(group_claim_ids).issubset(claim_ids))
-                reported_probe = profile["reported_live_probe"]
-                self.assertEqual(reported_probe["reported_on"], "2026-08-28")
-                self.assertNotIn("verified_on", reported_probe)
-                self.assertIn(reported_probe["evidence_claim_id"], claim_ids)
 
         policies = catalog["provider_policies"]
         policy_evidence = policies["evidence_claim_ids"]
@@ -363,11 +317,63 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(
             estimate_image_cost("gemini-3.1-flash-lite-image", "1K"), 0.0336
         )
+        for size, standard, batch in (
+            ("1K", 0.0336, 0.0168),
+            ("2K", 0.0504, 0.0252),
+            ("4K", 0.113, 0.0567),
+            ("8K", 0.3402, 0.1701),
+        ):
+            self.assertEqual(
+                estimate_image_cost("gemini-nano-banana-3", size), standard
+            )
+            self.assertEqual(
+                estimate_image_cost("gemini-nano-banana-3", size, batch=True), batch
+            )
         self.assertEqual(estimate_image_cost("gemini-3.1-flash-image", "4K"), 0.151)
         self.assertEqual(estimate_image_cost("gemini-3-pro-image", "2K"), 0.134)
         self.assertEqual(
             estimate_image_cost("gemini-3-pro-image", "4K", batch=True), 0.12
         )
+
+    def test_every_claim_was_reopened_on_the_catalog_date(self) -> None:
+        catalog = load_catalog()
+        for claim in catalog["claim_ledger"]["claims"]:
+            with self.subTest(claim=claim["id"]):
+                self.assertEqual(claim["retrieved_on"], catalog["verified_on"])
+                self.assertEqual(claim["evidence_type"], "official_documentation")
+        self.assertNotIn("ai.google.dev", json.dumps(catalog))
+
+    def test_reference_tables_repeat_the_catalog_exactly(self) -> None:
+        catalog = load_catalog()
+        references = CATALOG_PATH.parent
+        prices = (references / "cost-tracking.md").read_text(encoding="utf-8")
+        models = (references / "gemini-models.md").read_text(encoding="utf-8")
+        for text in (prices, models):
+            self.assertIn(catalog["verified_on"], text)
+        rows: dict[str, list[list[str]]] = {}
+        for line in prices.splitlines():
+            if line.startswith("| `gemini-"):
+                name, *cells = [cell.strip() for cell in line.strip("|").split("|")]
+                rows.setdefault(name.strip("`"), []).append(cells)
+        self.assertEqual(set(rows), set(catalog["models"]))
+        for model_id, info in catalog["models"].items():
+            with self.subTest(model=model_id):
+                per_picture, per_million = rows[model_id]
+                standard = info["pricing_usd"]["standard"]
+                self.assertEqual(
+                    [float(cell) if cell else None for cell in per_picture],
+                    [standard.get(size) for size in ("512", "1K", "2K", "4K", "8K")],
+                )
+                self.assertEqual(
+                    [float(cell) for cell in per_million],
+                    list(info["token_rates_usd_per_million"].values()),
+                )
+                row = next(
+                    line
+                    for line in models.splitlines()
+                    if line.startswith(f"| `{model_id}`")
+                )
+                self.assertIn(f"| {', '.join(info['image_sizes'])} |", row)
 
 
 class PlanTests(unittest.TestCase):
@@ -586,7 +592,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("provider_storage_retention_options_days", summary)
         self.assertIn("provider_storage_setting_inspectable", summary)
         self.assertIn("provider_storage_warning", summary)
-        self.assertEqual(summary["model"], "gemini-nano-banana-2.1")
+        self.assertEqual(summary["model"], "gemini-nano-banana-3")
         self.assertEqual(summary["model_status"], "ga")
         self.assertIsNone(summary["thinking_level"])
         self.assertEqual(summary["thinking_behavior"], plan["thinking_behavior"])
@@ -730,11 +736,7 @@ class PlanTests(unittest.TestCase):
             payload = build_interaction_payload("Preserve geometry", changed)
             alias_sentinel = "front product photo"
             annotation = payload["input"][1]["text"]
-            generate_content = build_generate_content_payload(
-                "Preserve geometry", changed
-            )
             self.assertNotIn(alias_sentinel, str(payload))
-            self.assertNotIn(alias_sentinel, str(generate_content))
             self.assertNotIn(image.name, annotation)
             self.assertEqual(
                 public_plan(changed)["reference_inputs"][0]["disclosure_alias"],
@@ -830,7 +832,7 @@ class PlanTests(unittest.TestCase):
             repriced = build_plan(
                 operation="generate", prompt="A restrained ceramic still life"
             )
-        self.assertEqual(first["catalog_verified_on"], "2026-10-20")
+        self.assertEqual(first["catalog_verified_on"], "2026-12-22")
         self.assertNotEqual(
             first["request_fingerprint"], repriced["request_fingerprint"]
         )
@@ -849,6 +851,16 @@ class PlanTests(unittest.TestCase):
                 operation="generate",
                 prompt="A restrained ceramic still life",
                 label="other",
+            ),
+            build_plan(
+                operation="generate",
+                prompt="A restrained ceramic still life",
+                mime_type="image/png",
+            ),
+            build_plan(
+                operation="generate",
+                prompt="A restrained ceramic still life",
+                background="opaque",
             ),
             build_plan(
                 operation="generate",
@@ -1011,8 +1023,8 @@ class PlanTests(unittest.TestCase):
             )["thinking_behavior"],
             "minimal",
         )
-        self.assertTrue(lite["thinking_documentation_conflict"])
-        self.assertIn("model page", lite["thinking_documentation_note"])
+        self.assertFalse(lite["thinking_documentation_conflict"])
+        self.assertIsNone(lite["thinking_documentation_note"])
         self.assertEqual(
             build_plan(operation="generate", prompt="reason")["thinking_behavior"],
             "medium",
@@ -1037,6 +1049,7 @@ class PlanTests(unittest.TestCase):
             "gemini-3.1-flash-lite-image",
             "gemini-3.1-flash-image",
             "gemini-nano-banana-2.1",
+            "gemini-nano-banana-3",
         ):
             plan = build_plan(
                 operation="generate",
@@ -1066,42 +1079,139 @@ class PlanTests(unittest.TestCase):
             ),
         )
 
-    def test_jpeg_constraint_and_documentation_conflict_are_disclosed(self) -> None:
-        catalog = load_catalog()
-        for model in catalog["models"]:
+    def test_jpeg_is_the_default_and_png_needs_nano_banana_3(self) -> None:
+        for model in load_catalog()["models"]:
             with self.subTest(model=model):
                 jpeg = build_plan(operation="generate", prompt="jpeg", model=model)
                 self.assertEqual(jpeg["output_mime_type"], "image/jpeg")
-                self.assertTrue(jpeg["output_mime_documentation_conflict"])
-                self.assertIsInstance(jpeg["output_mime_documentation_note"], str)
-                self.assert_code(
-                    "unsupported_output_type",
-                    partial(
-                        build_plan,
-                        operation="generate",
-                        prompt="png",
-                        model=model,
-                        mime_type="image/png",
-                    ),
+                self.assertEqual(jpeg["background"], "auto")
+                self.assertNotIn("background", jpeg["provider_response_format"])
+                self.assertFalse(jpeg["output_mime_documentation_conflict"])
+                self.assertIsNone(jpeg["output_mime_documentation_note"])
+                request = partial(
+                    build_plan,
+                    operation="generate",
+                    prompt="png",
+                    model=model,
+                    mime_type="image/png",
                 )
+                if model == "gemini-nano-banana-3":
+                    self.assertEqual(
+                        request()["provider_response_format"]["mime_type"], "image/png"
+                    )
+                    continue
+                with self.assertRaises(BananaError) as caught:
+                    request()
+                self.assertEqual(caught.exception.code, "unsupported_output_type")
+                self.assertIn("gemini-nano-banana-3", caught.exception.message)
+
+    def test_background_is_a_checked_and_disclosed_option(self) -> None:
+        plan = build_plan(
+            operation="generate",
+            prompt="sticker",
+            mime_type="image/png",
+            background="transparent",
+        )
+        self.assertEqual(
+            build_interaction_payload("sticker", plan)["response_format"],
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "aspect_ratio": "1:1",
+                "image_size": "1K",
+                "background": "transparent",
+            },
+        )
+        self.assertEqual(
+            public_plan(plan)["approval_summary"]["background"], "transparent"
+        )
+        opaque = build_plan(operation="generate", prompt="x", background="opaque")
+        self.assertEqual(opaque["provider_response_format"]["background"], "opaque")
+        self.assert_code(
+            "transparent_background_needs_png",
+            lambda: build_plan(
+                operation="generate", prompt="sticker", background="transparent"
+            ),
+        )
+        for model, value in (
+            ("gemini-nano-banana-2.1", "opaque"),
+            ("gemini-3-pro-image", "transparent"),
+            ("gemini-nano-banana-3", "checkerboard"),
+        ):
+            self.assert_code(
+                "unsupported_background",
+                partial(
+                    build_plan,
+                    operation="generate",
+                    prompt="sticker",
+                    model=model,
+                    background=value,
+                ),
+            )
+
+    def test_cost_ceiling_is_the_token_limits_at_the_highest_rates(self) -> None:
+        expected = {
+            "gemini-3.1-flash-lite-image": "0.1393",
+            "gemini-nano-banana-3": "2.1627",
+            "gemini-nano-banana-2.1": "1.1797",
+            "gemini-3-pro-image": "4.0633",
+            "gemini-3.1-flash-image": "2.0317",
+        }
+        self.assertEqual(set(expected), set(load_catalog()["models"]))
+        for model, ceiling in expected.items():
+            with self.subTest(model=model):
+                info = load_catalog()["models"][model]
+                rates = info["token_rates_usd_per_million"]
+                self.assertGreater(
+                    rates["image_output"], rates["text_and_thinking_output"]
+                )
+                plan = build_plan(operation="generate", prompt="ceiling", model=model)
+                self.assertEqual(plan["cost_ceiling_usd"], ceiling)
+                self.assertGreater(
+                    float(ceiling), max(info["pricing_usd"]["standard"].values())
+                )
+                self.assertNotIn("Search", plan["cost_ceiling_note"])
+                public = public_plan(plan)
+                for view in (public, public["approval_summary"]):
+                    self.assertEqual(view["cost_ceiling_usd"], ceiling)
+                    self.assertEqual(
+                        view["cost_ceiling_note"], plan["cost_ceiling_note"]
+                    )
+        plain = build_plan(operation="generate", prompt="ceiling")
+        self.assertIn("65,536 output tokens at $30.00", plain["cost_ceiling_note"])
+        self.assertIn("131,072 input tokens at $1.50", plain["cost_ceiling_note"])
+        grounded = build_plan(
+            operation="generate",
+            prompt="ceiling",
+            image_search=True,
+            visual_brief=supplied_visual_brief(),
+        )
+        self.assertEqual(grounded["cost_ceiling_usd"], plain["cost_ceiling_usd"])
+        self.assertIn(
+            "$14 per 1,000 search queries after 5,000 free",
+            grounded["cost_ceiling_note"],
+        )
+
+    def test_changed_token_rate_needs_a_new_approval(self) -> None:
+        first = build_plan(operation="generate", prompt="ceiling")
+        rates = load_catalog()["models"]["gemini-nano-banana-3"][
+            "token_rates_usd_per_million"
+        ]
+        with mock.patch.dict(rates, {"input": 99}):
+            changed = build_plan(operation="generate", prompt="ceiling")
+        self.assertNotEqual(
+            first["request_fingerprint"], changed["request_fingerprint"]
+        )
 
     def test_provider_response_format_is_approval_bound(self) -> None:
-        first_wire = {"image": {"mimeType": "IMAGE_JPEG", "aspectRatio": "FIRST"}}
-        second_wire = {"image": {"mimeType": "IMAGE_JPEG", "aspectRatio": "SECOND"}}
+        first_wire = {"type": "image", "aspect_ratio": "FIRST"}
+        second_wire = {"type": "image", "aspect_ratio": "SECOND"}
         with mock.patch(
             "banana_core.resolve_provider_response_format",
             side_effect=[first_wire, second_wire],
         ):
-            first = build_plan(
-                operation="generate",
-                prompt="wire",
-                model="gemini-3.1-flash-lite-image",
-            )
-            changed = build_plan(
-                operation="generate",
-                prompt="wire",
-                model="gemini-3.1-flash-lite-image",
-            )
+            first = build_plan(operation="generate", prompt="wire")
+            changed = build_plan(operation="generate", prompt="wire")
         self.assertEqual(first["provider_response_format"], first_wire)
         self.assertEqual(changed["provider_response_format"], second_wire)
         self.assertNotEqual(
@@ -1292,11 +1402,15 @@ class PlanTests(unittest.TestCase):
             self.assertIn("subject_id: hero", payload["input"][1]["text"])
             self.assertNotIn("category:", payload["input"][1]["text"])
 
-    def test_video_routes_to_2_1_and_flash_with_syntax_only_validation(
+    def test_video_routes_to_3_2_1_and_flash_with_syntax_only_validation(
         self,
     ) -> None:
         url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-        for video_model in ("gemini-nano-banana-2.1", "gemini-3.1-flash-image"):
+        for video_model in (
+            "gemini-nano-banana-3",
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-image",
+        ):
             with (
                 self.subTest(video_model=video_model),
                 mock.patch("banana_core.urllib.request.urlopen") as urlopen,
@@ -1487,52 +1601,19 @@ class PlanTests(unittest.TestCase):
             [{"type": "google_search", "search_types": ["web_search"]}],
         )
 
-    def test_generate_content_payload_uses_lite_route(self) -> None:
+    def test_lite_payload_turns_storage_off(self) -> None:
         plan = build_plan(
             operation="generate",
             prompt="poster",
             model="gemini-3.1-flash-lite-image",
             aspect_ratio="16:9",
             thinking_level="high",
-            mime_type="image/jpeg",
         )
-        payload = build_generate_content_payload("poster", plan)
-        self.assertEqual(payload["contents"][0]["parts"][0], {"text": "poster"})
-        config = payload["generationConfig"]
-        self.assertEqual(config["thinkingConfig"], {"thinkingLevel": "HIGH"})
-        self.assertEqual(
-            config["responseFormat"]["image"]["aspectRatio"],
-            "ASPECT_RATIO_SIXTEEN_BY_NINE",
-        )
-        self.assertEqual(
-            config["responseFormat"]["image"]["imageSize"], "IMAGE_SIZE_ONE_K"
-        )
-        self.assertEqual(config["responseFormat"]["image"]["mimeType"], "IMAGE_JPEG")
-        self.assertEqual(config["responseFormat"], plan["provider_response_format"])
-        self.assertEqual(
-            plan["api_profile_reported_live_probe"]["response"],
-            {"mime_type": "image/jpeg", "width": 1024, "height": 1024},
-        )
-
-    def test_generate_content_wire_map_covers_every_catalog_ratio(self) -> None:
-        catalog = load_catalog()
-        wire_values = catalog["api_profiles"]["generate_content"]["wire_values"]
-        for model, model_info in catalog["models"].items():
-            if model_info["api_surface"] != "generate_content":
-                continue
-            for ratio in model_info["aspect_ratios"]:
-                with self.subTest(model=model, ratio=ratio):
-                    plan = build_plan(
-                        operation="generate",
-                        prompt="wire coverage",
-                        model=model,
-                        aspect_ratio=ratio,
-                    )
-                    image_format = plan["provider_response_format"]["image"]
-                    self.assertEqual(
-                        image_format["aspectRatio"], wire_values["aspect_ratio"][ratio]
-                    )
-                    self.assertEqual(image_format["mimeType"], "IMAGE_JPEG")
+        payload = build_interaction_payload("poster", plan)
+        self.assertIs(payload["store"], False)
+        self.assertEqual(payload["generation_config"], {"thinking_level": "high"})
+        self.assertEqual(payload["response_format"]["aspect_ratio"], "16:9")
+        self.assertIs(public_plan(plan)["approval_summary"]["store"], False)
 
     def test_retired_2_5_and_default_512_are_rejected_before_network(self) -> None:
         with self.assertRaises(BananaError) as retired:
@@ -1545,7 +1626,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("gemini-2.5-flash-image", retired.exception.message)
         self.assertIn("was retired", retired.exception.message)
         self.assertIn(
-            "current default, gemini-nano-banana-2.1", retired.exception.message
+            "current default, gemini-nano-banana-3", retired.exception.message
         )
         with self.assertRaises(BananaError) as unknown:
             build_plan(
@@ -1557,7 +1638,7 @@ class PlanTests(unittest.TestCase):
         with self.assertRaises(BananaError) as size:
             build_plan(operation="generate", prompt="draft", image_size="512")
         self.assertEqual(size.exception.code, "unsupported_image_size")
-        self.assertIn("Use: 1K, 2K, 4K", size.exception.message)
+        self.assertIn("Use: 1K, 2K, 4K, 8K", size.exception.message)
         self.assertIn(
             "Catalog models that support 512: gemini-3.1-flash-image",
             size.exception.message,
@@ -1569,12 +1650,24 @@ class PlanTests(unittest.TestCase):
             alias_size.exception.message,
         )
         with self.assertRaises(BananaError) as unknown_size:
-            build_plan(operation="generate", prompt="draft", image_size="8K")
+            build_plan(operation="generate", prompt="draft", image_size="16K")
         self.assertEqual(unknown_size.exception.code, "unsupported_image_size")
         self.assertNotIn("Catalog models that support", unknown_size.exception.message)
         self.assertEqual(
             models_supporting_image_size("2k"),
-            ["gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-image"],
+            [
+                "gemini-nano-banana-3",
+                "gemini-nano-banana-2.1",
+                "gemini-3-pro-image",
+                "gemini-3.1-flash-image",
+            ],
+        )
+        self.assertEqual(models_supporting_image_size("8k"), ["gemini-nano-banana-3"])
+        self.assertEqual(
+            build_plan(operation="generate", prompt="draft", image_size="8k")[
+                "estimated_image_output_usd"
+            ],
+            0.3402,
         )
         self.assertEqual(
             build_plan(

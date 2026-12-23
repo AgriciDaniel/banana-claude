@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_on": "2026-10-20",
+  "verified_on": "2026-12-22",
   "provider": "Google Gemini Developer API",
   "claim_ledger": {
     "schema_version": 1,
@@ -9,217 +9,232 @@
     "claims": [
       {
         "id": "current-image-model-routes",
-        "claim": "The image model IDs routed by Banana are Gemini Nano Banana 2.1 (GA 2026-10-06, the recommended model for new work), Gemini 3.1 Flash Lite Image, Gemini 3 Pro Image, and the deprecated Gemini 3.1 Flash Image, which Google deprecated on 2026-10-06 without an announced shutdown date.",
+        "claim": "The routed image models are Gemini Nano Banana 3 (GA 2026-12-08), Gemini Nano Banana 2.1 (GA 2026-10-06, still available with no announced shutdown date), Gemini 3.1 Flash Lite Image, Gemini 3 Pro Image, and Gemini 3.1 Flash Image, which has been deprecated since 2026-10-06 with no announced shutdown date and now has Gemini Nano Banana 3 as its replacement.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/image-generation",
-          "https://ai.google.dev/gemini-api/docs/changelog",
-          "https://ai.google.dev/gemini-api/docs/deprecations",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image"
+          "https://aistudio.google.com/docs/changelog",
+          "https://aistudio.google.com/docs/deprecations",
+          "https://aistudio.google.com/docs/image-generation",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-2.1",
+          "https://aistudio.google.com/docs/models/gemini-3-pro-image",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-image"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
+        "evidence_digest": {"sha256": null, "status": "not_captured"},
+        "independently_auditable_from_package": false,
+        "current_source_recheck_possible": true
+      },
+      {
+        "id": "retired-image-models",
+        "claim": "Gemini 2.5 Flash Image is deprecated and shuts down on 2027-03-15, with Gemini 3.1 Flash Lite Image as its replacement. The preview image aliases shut down on 2026-06-25 (Gemini 2.5 preview: 2026-01-15) and the Imagen 4 endpoints on 2026-08-17. Banana routes none of them.",
+        "evidence_type": "official_documentation",
+        "source_urls": [
+          "https://aistudio.google.com/docs/deprecations",
+          "https://aistudio.google.com/docs/pricing"
+        ],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
         "id": "current-image-output-pricing",
-        "claim": "The standard and Batch per-image output prices encoded in this catalog match Google's pricing table on the retrieval date.",
+        "claim": "The standard price per image and the input, text output, and image output rates per million tokens match Google's pricing page for each routed model. The Batch prices for Nano Banana 3, Nano Banana 2.1, and Lite are on the same page. The Batch prices for Pro and Flash are half the standard price, rounded, which is the Batch API's documented rate. For a 4K Nano Banana 2.1 image the pricing page says 3,780 tokens and the image guide's table says 2,520. Banana uses the pricing page.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/pricing",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1"
+          "https://aistudio.google.com/docs/pricing",
+          "https://aistudio.google.com/docs/batch-api",
+          "https://aistudio.google.com/docs/image-generation"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
-        "id": "gemini-2-5-image-retired",
-        "claim": "Google deprecated Gemini 2.5 Flash Image with Gemini 3.1 Flash Lite Image as the replacement. Google pages disagree on its shutdown date (2026-10-02 on the pricing page, an earliest-possible 2027-03-15 on the deprecations page), so Banana no longer routes it.",
+        "id": "current-image-token-limits",
+        "claim": "The input and output token limits match the model pages. Thinking tokens count toward the output of a response. The image models do not support max_output_tokens, so a client cannot set a lower limit.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/deprecations",
-          "https://ai.google.dev/gemini-api/docs/pricing"
+          "https://aistudio.google.com/docs/thinking",
+          "https://aistudio.google.com/docs/image-generation",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-2.1",
+          "https://aistudio.google.com/docs/models/gemini-3-pro-image",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-image"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
+        "evidence_digest": {"sha256": null, "status": "not_captured"},
+        "independently_auditable_from_package": false,
+        "current_source_recheck_possible": true
+      },
+      {
+        "id": "nano-banana-3-contract",
+        "claim": "Gemini Nano Banana 3 is a GA image model on the Interactions API with 1K (default), 2K, 4K, and 8K output, no 512, fourteen aspect ratios, up to 14 references with up to 10 objects and 4 characters, minimal, medium (default), and high thinking, editing, video input, and Google Web and Image Search. 8K needs the v1beta API version.",
+        "evidence_type": "official_documentation",
+        "source_urls": [
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+          "https://aistudio.google.com/docs/image-generation",
+          "https://aistudio.google.com/docs/changelog"
+        ],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
         "id": "nano-banana-2-1-contract",
-        "claim": "Gemini Nano Banana 2.1 is a GA Interactions image model with 1K (default), 2K, and 4K output and no 512 size, the fourteen documented aspect ratios, up to 14 references including up to 10 objects and 4 characters, minimal, medium (default), and high thinking levels, editing, and Google Web and Image Search grounding.",
+        "claim": "Gemini Nano Banana 2.1 is a GA image model on the Interactions API with 1K (default), 2K, and 4K output, no 512, fourteen aspect ratios, up to 14 references with up to 10 objects and 4 characters, minimal, medium (default), and high thinking, editing, video input, and Google Web and Image Search.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-          "https://ai.google.dev/gemini-api/docs/image-generation",
-          "https://ai.google.dev/gemini-api/docs/changelog"
+          "https://aistudio.google.com/docs/models/gemini-nano-banana-2.1",
+          "https://aistudio.google.com/docs/image-generation"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
-        "id": "nano-banana-2-1-video-input",
-        "claim": "Google's Nano Banana 2.1 model page lists text, image, video, and PDF input, and the image-generation guide lists Nano Banana 2.1 for video-to-image. The DeepMind model card lists only text and image input; Banana follows the Gemini API documentation and routes video input to Nano Banana 2.1.",
+        "id": "interactions-output-format",
+        "claim": "The v1beta Interactions reference lists image/jpeg and image/png as image output types, and the background values auto (default), opaque, and transparent. The image guide offers background only on Gemini Nano Banana 3 and shows PNG output for that model. A transparent background needs PNG. No page says whether the other routed models accept PNG.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-          "https://ai.google.dev/gemini-api/docs/image-generation"
+          "https://aistudio.google.com/api-reference/interactions-api/create-interaction",
+          "https://aistudio.google.com/docs/image-generation"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
-        "evidence_digest": {"sha256": null, "status": "not_captured"},
-        "independently_auditable_from_package": false,
-        "current_source_recheck_possible": true
-      },
-      {
-        "id": "interactions-paid-retention",
-        "claim": "Paid Interactions default retention is 55 days with project choices of 7, 14, 28, or 55 days.",
-        "evidence_type": "official_documentation",
-        "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/interactions-overview",
-          "https://ai.google.dev/gemini-api/docs/zdr"
-        ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
-        "evidence_digest": {"sha256": null, "status": "not_captured"},
-        "independently_auditable_from_package": false,
-        "current_source_recheck_possible": true
-      },
-      {
-        "id": "search-grounding-retention",
-        "claim": "Google retains Search-grounded request and response data for 30 days independently of store false.",
-        "evidence_type": "official_documentation",
-        "source_urls": ["https://ai.google.dev/gemini-api/docs/zdr", "https://ai.google.dev/gemini-api/terms"],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
-        "evidence_digest": {"sha256": null, "status": "not_captured"},
-        "independently_auditable_from_package": false,
-        "current_source_recheck_possible": true
-      },
-      {
-        "id": "interactions-output-mime-documentation-conflict",
-        "claim": "The Interactions API reference lists JPEG while the image-generation guide also shows PNG requests, so the official documentation conflicts.",
-        "evidence_type": "official_documentation",
-        "source_urls": [
-          "https://ai.google.dev/api/interactions-api",
-          "https://ai.google.dev/gemini-api/docs/image-generation"
-        ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
-        "evidence_digest": {"sha256": null, "status": "not_captured"},
-        "independently_auditable_from_package": false,
-        "current_source_recheck_possible": true
-      },
-      {
-        "id": "generate-content-jpeg-enum",
-        "claim": "The current generateContent ImageResponseFormat enum exposes IMAGE_JPEG as the selectable image output MIME. Stale: the reference section could not be read in full on 2026-10-20.",
-        "evidence_type": "official_documentation",
-        "source_urls": ["https://ai.google.dev/api/generate-content"],
-        "retrieved_on": "2026-08-29",
-        "refresh_due": "2026-09-28",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
         "id": "current-image-formats-and-reference-limits",
-        "claim": "The image sizes, documented aspect ratios, and reference-image limits encoded for the four routed image models match Google's model-specific and image-generation documentation on the retrieval date.",
+        "claim": "The image sizes, aspect ratios, and reference limits of Lite, Pro, and Flash match the image guide and the model pages. The Lite page says 14 aspect ratios but lists ten.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/image-generation",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image"
+          "https://aistudio.google.com/docs/image-generation",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-image",
+          "https://aistudio.google.com/docs/models/gemini-3-pro-image"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
         "id": "current-image-feature-support",
-        "claim": "The editing, continuation, thinking, search-grounding, image-search, and video-input capability fields for the four routed image models match Google's documentation on the retrieval date, subject to the catalog's explicit conflict policies.",
+        "claim": "The editing, continuation, thinking, Search, and video fields of Lite, Pro, and Flash match Google's documentation. Lite and Flash default to minimal thinking and accept minimal or high. Lite accepts video input at Google. Pro has no documented thinking level choice for images.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/image-generation",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image",
-          "https://ai.google.dev/gemini-api/docs/thinking",
-          "https://ai.google.dev/gemini-api/docs/interactions-overview",
-          "https://ai.google.dev/gemini-api/docs/changelog"
+          "https://aistudio.google.com/docs/image-generation",
+          "https://aistudio.google.com/docs/thinking",
+          "https://aistudio.google.com/docs/interactions-overview",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+          "https://aistudio.google.com/docs/models/gemini-3.1-flash-image",
+          "https://aistudio.google.com/docs/models/gemini-3-pro-image"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
         "id": "current-image-api-contracts",
-        "claim": "Google's Interactions model enum lists Nano Banana 2.1, Pro, Flash, and Lite. Banana sends Nano Banana 2.1, Pro, and the deprecated Flash route to Interactions and keeps Lite on generateContent. Google's generateContent reference shows the v1beta path; Banana keeps the v1 path that the redacted Lite probe exercised. Typed image response-format values match the references, subject to the catalog's explicit MIME conflict policy.",
+        "claim": "The Interactions model list contains all five routed models. The endpoint is v1beta/interactions, and a request sets response_format, generation_config.thinking_level, store, previous_interaction_id, and tools as Banana sends them.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/api/interactions-api",
-          "https://ai.google.dev/api/generate-content",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-image",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image"
+          "https://aistudio.google.com/api-reference/interactions-api/create-interaction",
+          "https://aistudio.google.com/docs/interactions-overview"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
       },
       {
-        "id": "interactions-png-rejection-probe",
-        "claim": "A local redacted Interactions probe using gemini-3-pro-image reportedly rejected image/png and named image/jpeg as the supported value. It did not directly test gemini-3.1-flash-image or gemini-nano-banana-2.1. Stale: not re-run since 2026-08-28.",
-        "evidence_type": "reported_redacted_live_probe",
-        "source_urls": ["https://ai.google.dev/api/interactions-api"],
-        "retrieved_on": "2026-08-28",
-        "refresh_due": "2026-09-27",
+        "id": "interactions-error-codes",
+        "claim": "Interactions errors carry error.code, a lowercase string from a published list, and error.message. payment_required means the prepaid credit is used up, quota_exceeded means the daily quota is used up, and eleven codes mean that a policy blocked the generation.",
+        "evidence_type": "official_documentation",
+        "source_urls": ["https://aistudio.google.com/docs/api-errors"],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
-        "current_source_recheck_possible": false
+        "current_source_recheck_possible": true
       },
       {
-        "id": "flash-lite-jpeg-probe",
-        "claim": "A local redacted Flash Lite probe reportedly accepted typed JPEG, 1:1, and 1K enums and returned a 1024 by 1024 JPEG. Stale: not re-run since 2026-08-28.",
-        "evidence_type": "reported_redacted_live_probe",
-        "source_urls": ["https://ai.google.dev/api/generate-content"],
-        "retrieved_on": "2026-08-28",
-        "refresh_due": "2026-09-27",
+        "id": "failed-request-billing",
+        "claim": "Google does not bill a request that ends in an HTTP 4xx or 5xx error. The cost graphs in AI Studio can take up to 24 hours to update.",
+        "evidence_type": "official_documentation",
+        "source_urls": ["https://aistudio.google.com/docs/billing"],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
-        "current_source_recheck_possible": false
+        "current_source_recheck_possible": true
       },
       {
-        "id": "lite-video-documentation-conflict",
-        "claim": "Google's Flash Lite model page and image-generation guide now list video-to-image input for Gemini 3.1 Flash Lite Image, resolving the earlier documentation conflict. Banana has not validated its generateContent video path, so it keeps rejecting Lite video as a conservative policy.",
+        "id": "long-request-timeout",
+        "claim": "Google advises a client timeout of 300 seconds or higher for 4K and 8K output, which can take several minutes at high thinking.",
+        "evidence_type": "official_documentation",
+        "source_urls": ["https://aistudio.google.com/docs/image-generation"],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
+        "evidence_digest": {"sha256": null, "status": "not_captured"},
+        "independently_auditable_from_package": false,
+        "current_source_recheck_possible": true
+      },
+      {
+        "id": "interactions-paid-retention",
+        "claim": "Interactions requests are stored by default. On the paid tier they are kept for 55 days, or for 7, 14, 28, or 55 days as the project chooses. store false on the request turns storage off and overrides the project setting.",
         "evidence_type": "official_documentation",
         "source_urls": [
-          "https://ai.google.dev/gemini-api/docs/image-generation",
-          "https://ai.google.dev/gemini-api/docs/generate-content/image-generation",
-          "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-          "https://ai.google.dev/gemini-api/docs/changelog"
+          "https://aistudio.google.com/docs/interactions-overview",
+          "https://aistudio.google.com/docs/logs-datasets",
+          "https://aistudio.google.com/docs/zdr"
         ],
-        "retrieved_on": "2026-10-20",
-        "refresh_due": "2026-11-19",
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
+        "evidence_digest": {"sha256": null, "status": "not_captured"},
+        "independently_auditable_from_package": false,
+        "current_source_recheck_possible": true
+      },
+      {
+        "id": "search-grounding-retention",
+        "claim": "Google keeps the prompt, context, and output of a Search-grounded request for 30 days, and this cannot be turned off.",
+        "evidence_type": "official_documentation",
+        "source_urls": [
+          "https://aistudio.google.com/docs/zdr",
+          "https://aistudio.google.com/docs/terms"
+        ],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
+        "evidence_digest": {"sha256": null, "status": "not_captured"},
+        "independently_auditable_from_package": false,
+        "current_source_recheck_possible": true
+      },
+      {
+        "id": "search-grounding-pricing",
+        "claim": "Google Search costs $14 per 1,000 search queries after 5,000 free ones per month, shared across Gemini 3 and newer models. One request can run several queries and each one is charged. Text and images that Search retrieves are not charged as input tokens.",
+        "evidence_type": "official_documentation",
+        "source_urls": ["https://aistudio.google.com/docs/pricing"],
+        "retrieved_on": "2026-12-22",
+        "refresh_due": "2027-01-21",
         "evidence_digest": {"sha256": null, "status": "not_captured"},
         "independently_auditable_from_package": false,
         "current_source_recheck_possible": true
@@ -229,7 +244,12 @@
   "catalog_field_provenance": {
     "model_evidence_groups": {
       "identity_and_status": ["display_name", "status", "shutdown_date_announced"],
-      "api_surface_and_output_format": ["api_surface", "output_mime_types", "default_output_mime_type"],
+      "api_surface_and_output_format": [
+        "api_surface",
+        "output_mime_types",
+        "default_output_mime_type",
+        "background_options"
+      ],
       "formats_and_reference_limits": [
         "image_sizes",
         "default_image_size",
@@ -239,7 +259,7 @@
         "reference_limits.provider_guidance"
       ],
       "features": ["features"],
-      "pricing": ["pricing_usd"]
+      "pricing": ["pricing_usd", "token_rates_usd_per_million", "token_limits"]
     },
     "local_policy_fields": [
       "default_model",
@@ -255,78 +275,18 @@
   "api_profiles": {
     "interactions": {
       "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
-      "supported_models": ["gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-image"],
-      "evidence_claim_ids": {
-        "url_and_supported_models": ["current-image-api-contracts", "nano-banana-2-1-contract"],
-        "output_mime_policy": ["interactions-output-mime-documentation-conflict", "interactions-png-rejection-probe"]
-      },
-      "reported_live_probe": {
-        "evidence_claim_id": "interactions-png-rejection-probe",
-        "evidence_type": "reported_redacted_live_probe",
-        "independently_auditable_from_package": false,
-        "reported_on": "2026-08-28",
-        "model": "gemini-3-pro-image",
-        "accepted_response_format": {"mime_type": "image/jpeg"},
-        "rejected_response_format": {"mime_type": "image/png"},
-        "rejection_summary": "The provider reported image/jpeg as the only supported response MIME."
-      },
-      "output_mime_documentation": {
-        "png_conflict": true,
-        "reported_probe_on": "2026-08-28",
-        "note": "Google's current Interactions API reference lists only image/jpeg, while the current image-generation guide shows explicit image/png and image/jpeg REST requests. A redacted local probe using gemini-3-pro-image was reported on 2026-08-28 as rejecting image/png and naming image/jpeg as the supported value; no durable response digest is packaged, and neither gemini-3.1-flash-image nor gemini-nano-banana-2.1 was directly probed. Banana therefore restricts every Interactions route to image/jpeg as a conservative API-surface policy until both provider behavior and documentation support PNG."
-      }
-    },
-    "generate_content": {
-      "url_template": "https://generativelanguage.googleapis.com/v1/models/{model}:generateContent",
-      "supported_models": ["gemini-3.1-flash-lite-image"],
+      "supported_models": [
+        "gemini-3.1-flash-lite-image",
+        "gemini-nano-banana-3",
+        "gemini-nano-banana-2.1",
+        "gemini-3-pro-image",
+        "gemini-3.1-flash-image"
+      ],
       "evidence_claim_ids": {
         "url_and_supported_models": ["current-image-api-contracts"],
-        "wire_values": ["current-image-api-contracts", "generate-content-jpeg-enum", "flash-lite-jpeg-probe"]
+        "output_mime_policy": ["interactions-output-format"]
       },
-      "reported_live_probe": {
-        "evidence_claim_id": "flash-lite-jpeg-probe",
-        "evidence_type": "reported_redacted_live_probe",
-        "independently_auditable_from_package": false,
-        "reported_on": "2026-08-28",
-        "model": "gemini-3.1-flash-lite-image",
-        "request": {
-          "mimeType": "IMAGE_JPEG",
-          "aspectRatio": "ASPECT_RATIO_ONE_BY_ONE",
-          "imageSize": "IMAGE_SIZE_ONE_K"
-        },
-        "response": {"mime_type": "image/jpeg", "width": 1024, "height": 1024}
-      },
-      "wire_values": {
-        "aspect_ratio": {
-          "1:1": "ASPECT_RATIO_ONE_BY_ONE",
-          "2:3": "ASPECT_RATIO_TWO_BY_THREE",
-          "3:2": "ASPECT_RATIO_THREE_BY_TWO",
-          "3:4": "ASPECT_RATIO_THREE_BY_FOUR",
-          "4:3": "ASPECT_RATIO_FOUR_BY_THREE",
-          "4:5": "ASPECT_RATIO_FOUR_BY_FIVE",
-          "5:4": "ASPECT_RATIO_FIVE_BY_FOUR",
-          "9:16": "ASPECT_RATIO_NINE_BY_SIXTEEN",
-          "16:9": "ASPECT_RATIO_SIXTEEN_BY_NINE",
-          "21:9": "ASPECT_RATIO_TWENTY_ONE_BY_NINE",
-          "1:8": "ASPECT_RATIO_ONE_BY_EIGHT",
-          "8:1": "ASPECT_RATIO_EIGHT_BY_ONE",
-          "1:4": "ASPECT_RATIO_ONE_BY_FOUR",
-          "4:1": "ASPECT_RATIO_FOUR_BY_ONE"
-        },
-        "image_size": {
-          "512": "IMAGE_SIZE_FIVE_TWELVE",
-          "1K": "IMAGE_SIZE_ONE_K",
-          "2K": "IMAGE_SIZE_TWO_K",
-          "4K": "IMAGE_SIZE_FOUR_K"
-        },
-        "output_mime_type": {"image/jpeg": "IMAGE_JPEG"}
-      },
-      "output_mime_documentation": {
-        "png_conflict": true,
-        "schema_verified_on": "2026-08-28",
-        "reported_probe_on": "2026-08-28",
-        "note": "Google's current generateContent ImageResponseFormat enum exposes IMAGE_JPEG as the only selectable image output MIME. Legacy image-generation examples save files with PNG names but do not define an explicit PNG response enum. A redacted local Gemini 3.1 Flash Lite Image probe was reported on 2026-08-28 as accepting IMAGE_JPEG with typed 1:1 and 1K enums and returning a 1024 by 1024 image/jpeg; no durable response digest is packaged. Banana restricts generateContent output to image/jpeg and validates the returned MIME and file signature."
-      }
+      "output_mime_policy": "PNG and a chosen background are open only on Nano Banana 3, where Google documents them. The other models stay on JPEG until Google documents PNG for them or a live test shows it."
     }
   },
   "provider_policies": {
@@ -334,48 +294,55 @@
     "interactions_paid_default_retention_days": 55,
     "interactions_paid_retention_options_days": [7, 14, 28, 55],
     "interactions_retention_setting_client_inspectable": false,
+    "search_grounding_usd_per_1000_queries": 14,
+    "search_grounding_free_queries_per_month": 5000,
     "evidence_claim_ids": {
       "search_grounding_retention_days": "search-grounding-retention",
       "interactions_paid_default_retention_days": "interactions-paid-retention",
       "interactions_paid_retention_options_days": "interactions-paid-retention",
-      "interactions_retention_setting_client_inspectable": "interactions-paid-retention"
+      "interactions_retention_setting_client_inspectable": "interactions-paid-retention",
+      "search_grounding_usd_per_1000_queries": "search-grounding-pricing",
+      "search_grounding_free_queries_per_month": "search-grounding-pricing"
     }
   },
-  "default_model": "gemini-nano-banana-2.1",
+  "default_model": "gemini-nano-banana-3",
   "portfolio_limit": 9,
   "sources": [
-    "https://ai.google.dev/gemini-api/docs/image-generation",
-    "https://ai.google.dev/gemini-api/docs/generate-content/image-generation",
-    "https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1",
-    "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image",
-    "https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-image",
-    "https://ai.google.dev/gemini-api/docs/models/gemini-3-pro-image",
-    "https://ai.google.dev/gemini-api/docs/pricing",
-    "https://ai.google.dev/gemini-api/docs/billing#spend-caps",
-    "https://ai.google.dev/gemini-api/docs/changelog",
-    "https://ai.google.dev/gemini-api/docs/deprecations",
-    "https://ai.google.dev/gemini-api/docs/thinking",
-    "https://ai.google.dev/gemini-api/docs/interactions-overview",
-    "https://ai.google.dev/gemini-api/docs/zdr",
-    "https://ai.google.dev/api/interactions-api",
-    "https://ai.google.dev/api/generate-content",
-    "https://ai.google.dev/gemini-api/terms"
+    "https://aistudio.google.com/api-reference/interactions-api/create-interaction",
+    "https://aistudio.google.com/docs/api-errors",
+    "https://aistudio.google.com/docs/batch-api",
+    "https://aistudio.google.com/docs/billing",
+    "https://aistudio.google.com/docs/changelog",
+    "https://aistudio.google.com/docs/deprecations",
+    "https://aistudio.google.com/docs/image-generation",
+    "https://aistudio.google.com/docs/interactions-overview",
+    "https://aistudio.google.com/docs/logs-datasets",
+    "https://aistudio.google.com/docs/models/gemini-3-pro-image",
+    "https://aistudio.google.com/docs/models/gemini-3.1-flash-image",
+    "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image",
+    "https://aistudio.google.com/docs/models/gemini-nano-banana-2.1",
+    "https://aistudio.google.com/docs/models/gemini-nano-banana-3",
+    "https://aistudio.google.com/docs/pricing",
+    "https://aistudio.google.com/docs/terms",
+    "https://aistudio.google.com/docs/thinking",
+    "https://aistudio.google.com/docs/zdr"
   ],
   "models": {
     "gemini-3.1-flash-lite-image": {
       "display_name": "Nano Banana 2 Lite",
       "status": "ga",
       "route": "drafts and high-volume 1K work",
-      "api_surface": "generate_content",
+      "api_surface": "interactions",
       "image_sizes": ["1K"],
       "default_image_size": "1K",
       "output_mime_types": ["image/jpeg"],
       "default_output_mime_type": "image/jpeg",
+      "background_options": ["auto"],
       "aspect_ratios": ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
       "aspect_ratio_policy": {
         "kind": "conservative_client_allowlist",
         "provider_documentation_conflict": true,
-        "note": "Google's current Lite model page and image-generation guide disagree. Banana allows only the ten ratios common to both sources until Google resolves the conflict."
+        "note": "Google's Lite model page says 14 aspect ratios but lists only these ten. Banana allows the ten that are listed."
       },
       "features": {
         "editing": true,
@@ -385,22 +352,16 @@
         "thinking": true,
         "thinking_levels": ["minimal", "high"],
         "thinking_default": "minimal",
-        "thinking_default_documentation_conflict": true,
-        "thinking_default_documentation_note": "Google's current legacy image-generation guide states minimal as the Lite default, while the current Lite model page lists the supported levels without stating a default.",
         "web_search": false,
         "image_search": false,
         "video_input": false,
         "provider_video_input_documented": true,
-        "video_input_policy": "client_path_not_validated",
-        "video_input_documentation": {
-          "provider_documentation_conflict": false,
-          "note": "Google's Lite model page and image-generation guide list video-to-image input for Gemini 3.1 Flash Lite Image. Banana has not validated its generateContent video request shape, so it rejects Lite video and routes video-derived images to Nano Banana 2.1."
-        }
+        "video_input_policy": "client_path_not_validated"
       },
       "reference_limits": {
         "provider_hard_total": 14,
-        "provider_documented_roles": {"objects": 14, "characters": null, "styles": null},
-        "provider_guidance": "Google documents up to 14 reference images and up to 14 object images for this model.",
+        "provider_documented_roles": {"objects": null, "characters": null, "styles": null},
+        "provider_guidance": "Google documents up to 14 reference images for Nano Banana models. It gives no count per role for Lite and says that Lite is not optimized for many references.",
         "banana_policy_total": 14,
         "banana_policy_by_role": {"objects": 14, "characters": 0, "styles": 0}
       },
@@ -408,27 +369,101 @@
         "standard": {"1K": 0.0336},
         "batch": {"1K": 0.0168}
       },
+      "token_rates_usd_per_million": {
+        "input": 0.25,
+        "text_and_thinking_output": 1.5,
+        "image_output": 30
+      },
+      "token_limits": {"input": 65536, "output": 4096},
       "evidence_claim_ids": {
         "identity_and_status": ["current-image-model-routes"],
         "api_surface_and_output_format": [
           "current-image-api-contracts",
-          "generate-content-jpeg-enum",
-          "flash-lite-jpeg-probe"
+          "interactions-output-format"
         ],
         "formats_and_reference_limits": ["current-image-formats-and-reference-limits"],
-        "features": ["current-image-feature-support", "lite-video-documentation-conflict"],
-        "pricing": ["current-image-output-pricing"]
+        "features": ["current-image-feature-support"],
+        "pricing": ["current-image-output-pricing", "current-image-token-limits"]
+      }
+    },
+    "gemini-nano-banana-3": {
+      "display_name": "Nano Banana 3",
+      "status": "ga",
+      "route": "default general-purpose generation and editing",
+      "api_surface": "interactions",
+      "image_sizes": ["1K", "2K", "4K", "8K"],
+      "default_image_size": "1K",
+      "output_mime_types": ["image/jpeg", "image/png"],
+      "default_output_mime_type": "image/jpeg",
+      "background_options": ["auto", "opaque", "transparent"],
+      "aspect_ratios": [
+        "1:1",
+        "1:4",
+        "1:8",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:1",
+        "4:3",
+        "4:5",
+        "5:4",
+        "8:1",
+        "9:16",
+        "16:9",
+        "21:9"
+      ],
+      "features": {
+        "editing": true,
+        "iterative_editing": true,
+        "server_managed_continuation": true,
+        "configurable_image_size": true,
+        "thinking": true,
+        "thinking_levels": ["minimal", "medium", "high"],
+        "thinking_default": "medium",
+        "web_search": true,
+        "image_search": true,
+        "video_input": true,
+        "provider_video_input_documented": true,
+        "video_input_policy": "enabled"
+      },
+      "reference_limits": {
+        "provider_hard_total": 14,
+        "provider_documented_roles": {"objects": 10, "characters": 4, "styles": null},
+        "provider_guidance": "Google documents up to 14 total references, including up to 10 object images and up to 4 character images.",
+        "banana_policy_total": 14,
+        "banana_policy_by_role": {"objects": 10, "characters": 4, "styles": 0}
+      },
+      "pricing_usd": {
+        "standard": {"1K": 0.0336, "2K": 0.0504, "4K": 0.113, "8K": 0.3402},
+        "batch": {"1K": 0.0168, "2K": 0.0252, "4K": 0.0567, "8K": 0.1701}
+      },
+      "token_rates_usd_per_million": {
+        "input": 1.5,
+        "text_and_thinking_output": 7.5,
+        "image_output": 30
+      },
+      "token_limits": {"input": 131072, "output": 65536},
+      "evidence_claim_ids": {
+        "identity_and_status": ["current-image-model-routes", "nano-banana-3-contract"],
+        "api_surface_and_output_format": [
+          "current-image-api-contracts",
+          "interactions-output-format"
+        ],
+        "formats_and_reference_limits": ["nano-banana-3-contract"],
+        "features": ["nano-banana-3-contract"],
+        "pricing": ["current-image-output-pricing", "current-image-token-limits"]
       }
     },
     "gemini-nano-banana-2.1": {
       "display_name": "Nano Banana 2.1",
       "status": "ga",
-      "route": "default general-purpose generation and editing",
+      "route": "previous general-purpose model, kept for existing workflows",
       "api_surface": "interactions",
       "image_sizes": ["1K", "2K", "4K"],
       "default_image_size": "1K",
       "output_mime_types": ["image/jpeg"],
       "default_output_mime_type": "image/jpeg",
+      "background_options": ["auto"],
       "aspect_ratios": [
         "1:1",
         "1:4",
@@ -470,16 +505,21 @@
         "standard": {"1K": 0.0336, "2K": 0.0504, "4K": 0.113},
         "batch": {"1K": 0.0168, "2K": 0.0252, "4K": 0.0567}
       },
+      "token_rates_usd_per_million": {
+        "input": 1.5,
+        "text_and_thinking_output": 7.5,
+        "image_output": 30
+      },
+      "token_limits": {"input": 131072, "output": 32768},
       "evidence_claim_ids": {
         "identity_and_status": ["current-image-model-routes", "nano-banana-2-1-contract"],
         "api_surface_and_output_format": [
           "current-image-api-contracts",
-          "nano-banana-2-1-contract",
-          "interactions-output-mime-documentation-conflict"
+          "interactions-output-format"
         ],
         "formats_and_reference_limits": ["nano-banana-2-1-contract"],
-        "features": ["nano-banana-2-1-contract", "nano-banana-2-1-video-input"],
-        "pricing": ["current-image-output-pricing"]
+        "features": ["nano-banana-2-1-contract"],
+        "pricing": ["current-image-output-pricing", "current-image-token-limits"]
       }
     },
     "gemini-3-pro-image": {
@@ -491,6 +531,7 @@
       "default_image_size": "1K",
       "output_mime_types": ["image/jpeg"],
       "default_output_mime_type": "image/jpeg",
+      "background_options": ["auto"],
       "aspect_ratios": ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"],
       "features": {
         "editing": true,
@@ -517,27 +558,33 @@
         "standard": {"1K": 0.134, "2K": 0.134, "4K": 0.24},
         "batch": {"1K": 0.067, "2K": 0.067, "4K": 0.12}
       },
+      "token_rates_usd_per_million": {
+        "input": 2,
+        "text_and_thinking_output": 12,
+        "image_output": 120
+      },
+      "token_limits": {"input": 65536, "output": 32768},
       "evidence_claim_ids": {
         "identity_and_status": ["current-image-model-routes"],
         "api_surface_and_output_format": [
           "current-image-api-contracts",
-          "interactions-output-mime-documentation-conflict",
-          "interactions-png-rejection-probe"
+          "interactions-output-format"
         ],
         "formats_and_reference_limits": ["current-image-formats-and-reference-limits"],
         "features": ["current-image-feature-support"],
-        "pricing": ["current-image-output-pricing"]
+        "pricing": ["current-image-output-pricing", "current-image-token-limits"]
       }
     },
     "gemini-3.1-flash-image": {
       "display_name": "Nano Banana 2",
       "status": "deprecated",
-      "route": "deprecated; use only for 512 output, otherwise prefer Nano Banana 2.1",
+      "route": "deprecated; use only for 512 output, otherwise prefer Nano Banana 3",
       "api_surface": "interactions",
       "image_sizes": ["512", "1K", "2K", "4K"],
       "default_image_size": "1K",
       "output_mime_types": ["image/jpeg"],
       "default_output_mime_type": "image/jpeg",
+      "background_options": ["auto"],
       "aspect_ratios": [
         "1:1",
         "1:4",
@@ -579,15 +626,21 @@
         "standard": {"512": 0.045, "1K": 0.067, "2K": 0.101, "4K": 0.151},
         "batch": {"512": 0.022, "1K": 0.034, "2K": 0.05, "4K": 0.076}
       },
+      "token_rates_usd_per_million": {
+        "input": 0.5,
+        "text_and_thinking_output": 3,
+        "image_output": 60
+      },
+      "token_limits": {"input": 131072, "output": 32768},
       "evidence_claim_ids": {
         "identity_and_status": ["current-image-model-routes"],
         "api_surface_and_output_format": [
           "current-image-api-contracts",
-          "interactions-output-mime-documentation-conflict"
+          "interactions-output-format"
         ],
         "formats_and_reference_limits": ["current-image-formats-and-reference-limits"],
         "features": ["current-image-feature-support"],
-        "pricing": ["current-image-output-pricing"]
+        "pricing": ["current-image-output-pricing", "current-image-token-limits"]
       },
       "shutdown_date_announced": false
     }

@@ -1,0 +1,34 @@
+name: Provider facts check
+
+# Every Monday: open one issue, or update the open one, when a claim in
+# models.json is past its refresh_due date. It reads main and runs no code from
+# a pull request.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: facts-check
+
+jobs:
+  facts:
+    name: Overdue facts
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report overdue claims in one issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 -I tools/ci/facts_due.py --issue

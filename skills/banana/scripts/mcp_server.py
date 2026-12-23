@@ -1,54 +1,74 @@
 #!/usr/bin/env python3
 """Bundled stdio MCP server for Banana Claude.
 
-The server has no third-party runtime dependencies. It exposes separate plan
-and execution tools so Claude can show a concrete costed plan before any paid
-provider request.
+The server has no third-party runtime dependencies. Free plan tools store a
+costed plan. The paid tools refuse unless a person approved exactly that plan.
+
+It answers MCP 2026-07-28, where each request stands alone, and beside it the
+older versions that start with `initialize`.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from typing import Any, BinaryIO
 
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
 from banana_core import (
+    MAX_PROMPT_CHARS,
     BananaError,
     build_plan,
+    checked_public_plan,
     enforce_json_nesting_limit,
     execute_image,
-    issue_public_plan,
     load_catalog,
     validate_approval_text,
 )
+from paid_gate import approve_tool_call, tool_plan
 from portfolio import (
     build_portfolio_plan,
+    checked_public_portfolio_plan,
     execute_portfolio,
-    issue_public_portfolio_plan,
 )
 from typeset import compose_image, typeset_image
 
 SERVER_NAME = "banana-claude"
-SERVER_VERSION = "3.1.0"
+SERVER_VERSION = "4.0.0"
 DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 LATEST_PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOL_VERSIONS = frozenset(
     {DEFAULT_PROTOCOL_VERSION, LATEST_PROTOCOL_VERSION}
 )
+# Versions without a handshake: every request names its version in `_meta`.
+STATELESS_PROTOCOL_VERSIONS = ("2026-07-28",)
+META_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_CLIENT = "io.modelcontextprotocol/clientInfo"
+META_SERVER = "io.modelcontextprotocol/serverInfo"
+# The tool list changes only with a new release, so one hour is safe.
+CACHE_HINTS = {"ttlMs": 3_600_000, "cacheScope": "public"}
 MAX_CONTENT_LENGTH = 1_048_576
+# Base64 characters. A larger picture is saved and named, but not sent inline.
+MAX_INLINE_IMAGE_CHARS = 14_000_000
 MAX_HEADER_LINE_LENGTH = 8_192
 MAX_HEADER_LINES = 64
 MAX_REQUEST_ID_LENGTH = 256
 MAX_METHOD_NAME_LENGTH = 128
 MAX_TOOL_NAME_LENGTH = 128
 MAX_FINITE_FLOAT_INTEGER = int(sys.float_info.max)
+MAX_PATH_LENGTH = 4_096
+MAX_SETTING_LENGTH = 128
 
 
 REFERENCE_ITEM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "path": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_LENGTH},
         "disclosure_alias": {
             "type": "string",
             "minLength": 1,
@@ -272,8 +292,12 @@ TEXT_LAYER_SCHEMA: dict[str, Any] = {
         "x": {"type": "number"},
         "y": {"type": "number"},
         "font_size": {"type": "number", "exclusiveMinimum": 0},
-        "font_family": {"type": "string", "default": "sans-serif"},
-        "font_file": {"type": "string"},
+        "font_family": {
+            "type": "string",
+            "maxLength": 200,
+            "default": "sans-serif",
+        },
+        "font_file": {"type": "string", "maxLength": MAX_PATH_LENGTH},
         "font_weight": {"type": "string", "default": "normal"},
         "fill": {"type": "string", "default": "#ffffff"},
         "anchor": {
@@ -295,7 +319,7 @@ IMAGE_LAYER_SCHEMA: dict[str, Any] = {
     "properties": {
         "type": {"const": "image"},
         "name": {"type": "string"},
-        "path": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_LENGTH},
         "x": {"type": "number"},
         "y": {"type": "number"},
         "width": {"type": "number", "exclusiveMinimum": 0},
@@ -317,24 +341,111 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
     "prompt": {
         "type": "string",
         "minLength": 1,
+        "maxLength": MAX_PROMPT_CHARS,
         "description": "The frozen visual prompt. The user accepts the brief separately and later approves spend and data transfer.",
     },
-    "model": {"type": "string", "description": "A model ID from banana_models."},
-    "aspect_ratio": {"type": "string", "default": "1:1"},
-    "image_size": {"type": "string", "default": "auto"},
-    "references": {"type": "array", "items": REFERENCE_ITEM_SCHEMA, "default": []},
+    "model": {
+        "type": "string",
+        "maxLength": MAX_SETTING_LENGTH,
+        "description": "A model ID from banana_models.",
+    },
+    "aspect_ratio": {
+        "type": "string",
+        "maxLength": MAX_SETTING_LENGTH,
+        "default": "1:1",
+    },
+    "image_size": {
+        "type": "string",
+        "maxLength": MAX_SETTING_LENGTH,
+        "default": "auto",
+    },
+    "references": {
+        "type": "array",
+        "maxItems": 14,
+        "items": REFERENCE_ITEM_SCHEMA,
+        "default": [],
+    },
     "visual_brief": VISUAL_BRIEF_SCHEMA,
     "thinking_level": {"type": "string", "enum": ["minimal", "medium", "high"]},
     "web_search": {"type": "boolean", "default": False},
     "image_search": {"type": "boolean", "default": False},
     "store": {"type": "boolean", "default": False},
-    "mime_type": {"type": "string", "enum": ["image/jpeg"], "default": "image/jpeg"},
-    "output_dir": {"type": "string"},
-    "label": {"type": "string", "default": "image"},
+    "mime_type": {
+        "type": "string",
+        "enum": ["image/jpeg", "image/png"],
+        "default": "image/jpeg",
+        "description": "PNG only where the model supports it.",
+    },
+    "output_dir": {"type": "string", "maxLength": MAX_PATH_LENGTH},
+    "label": {
+        "type": "string",
+        "default": "image",
+        "description": "Part of the file name. Cut to 80 characters.",
+    },
     "record_prompt": {
         "type": "boolean",
         "default": False,
         "description": "Store the raw prompt in the local metadata sidecar. This is off by default.",
+    },
+}
+
+
+SINGLE_PLAN_PROPERTIES: dict[str, Any] = {
+    **COMMON_PLAN_PROPERTIES,
+    "background": {
+        "type": "string",
+        "enum": ["auto", "opaque", "transparent"],
+        "default": "auto",
+        "description": "Transparent needs mime_type image/png and a model that supports it.",
+    },
+    "video_url": {"type": "string", "maxLength": 2048},
+    "previous_interaction_id": {"type": "string", "maxLength": 512},
+}
+
+PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
+    "prompts": {
+        "type": "array",
+        "items": {"type": "string", "maxLength": MAX_PROMPT_CHARS},
+        "minItems": 1,
+        "maxItems": 3,
+    },
+    "models": {
+        "type": "array",
+        "items": {"type": "string", "maxLength": MAX_SETTING_LENGTH},
+        "minItems": 1,
+        "maxItems": 3,
+    },
+    **{
+        name: COMMON_PLAN_PROPERTIES[name]
+        for name in (
+            "aspect_ratio",
+            "image_size",
+            "references",
+            "visual_brief",
+            "output_dir",
+            "mime_type",
+            "record_prompt",
+        )
+    },
+    "workers": {"type": "integer", "minimum": 1, "maximum": 3, "default": 3},
+}
+
+ADDED_BY_THE_PROMPT = "Added by the permission prompt. Never fill this in."
+APPROVAL_PROPERTIES: dict[str, Any] = {
+    "approval_id": {
+        "type": "string",
+        "maxLength": 128,
+        "description": "The approval_id of the plan that the person saw. It works once, for exactly that plan.",
+    },
+    "approval_ticket": {
+        "type": "string",
+        "maxLength": 256,
+        "description": ADDED_BY_THE_PROMPT,
+    },
+    "you_are_approving": {
+        "type": "string",
+        "maxLength": 20_000,
+        "description": ADDED_BY_THE_PROMPT,
     },
 }
 
@@ -348,168 +459,78 @@ def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
     }
 
 
-def tool_definitions() -> list[dict[str, Any]]:
-    execute_properties = {
-        **COMMON_PLAN_PROPERTIES,
-        "approval_id": {
-            "type": "string",
-            "description": "Single-use approval ID from the exact plan shown to and approved by the user.",
-        },
-        "video_url": {"type": "string"},
-        "previous_interaction_id": {"type": "string"},
+def _hints(
+    *, read_only: bool = False, idempotent: bool = False, open_world: bool = False
+) -> dict[str, bool]:
+    """All four hints. No Banana tool deletes or overwrites a file."""
+    return {
+        "readOnlyHint": read_only,
+        "destructiveHint": False,
+        "idempotentHint": idempotent,
+        "openWorldHint": open_world,
     }
+
+
+def tool_definitions() -> list[dict[str, Any]]:
     return [
         {
             "name": "banana_models",
             "description": "Return the checked-in Gemini image model catalog, capabilities, routes, pricing, and verification date. No network call.",
             "inputSchema": _schema({}, []),
-            "annotations": {
-                "readOnlyHint": True,
-                "destructiveHint": False,
-                "openWorldHint": False,
-            },
+            "annotations": _hints(read_only=True, idempotent=True),
         },
         {
             "name": "banana_plan",
-            "description": "Validate and cost one generation, edit, or continuation, then issue a 30-minute single-use local approval ID. This never calls Google. Show the returned plan to the user before execution.",
+            "description": "Check and cost one generation, edit, or continuation and store the plan for 15 minutes. This never calls Google. Show the returned plan and price to the user before you call the paid tool.",
             "inputSchema": _schema(
                 {
-                    **COMMON_PLAN_PROPERTIES,
+                    **SINGLE_PLAN_PROPERTIES,
                     "operation": {
                         "type": "string",
                         "enum": ["generate", "edit", "continue"],
                         "default": "generate",
                     },
-                    "video_url": {"type": "string"},
-                    "previous_interaction_id": {"type": "string"},
                 },
                 ["prompt"],
             ),
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": False,
-            },
+            "annotations": _hints(),
         },
         {
             "name": "banana_generate",
-            "description": "Make one paid Gemini image generation or continuation attempt through the model's supported API surface. Use only after explicit approval of the exact banana_plan.",
-            "inputSchema": _schema(execute_properties, ["prompt", "approval_id"]),
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": True,
-            },
+            "description": "Make one paid Gemini image generation or continuation attempt. Needs the approval_id of a banana_plan with the same arguments. Claude Code asks the user, and without their yes the server refuses.",
+            "inputSchema": _schema(
+                {**SINGLE_PLAN_PROPERTIES, **APPROVAL_PROPERTIES},
+                ["prompt", "approval_id"],
+            ),
+            "annotations": _hints(open_world=True),
             "_meta": {"anthropic/requiresUserInteraction": True},
         },
         {
             "name": "banana_edit",
-            "description": "Make one paid reference-image edit attempt. Use only after explicit approval of the exact banana_plan. References are required.",
+            "description": "Make one paid edit attempt on reference images. Needs the approval_id of a banana_plan with operation edit and the same arguments. Claude Code asks the user, and without their yes the server refuses.",
             "inputSchema": _schema(
-                execute_properties,
+                {**SINGLE_PLAN_PROPERTIES, **APPROVAL_PROPERTIES},
                 ["prompt", "approval_id", "references", "visual_brief"],
             ),
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": True,
-            },
+            "annotations": _hints(open_world=True),
             "_meta": {"anthropic/requiresUserInteraction": True},
         },
         {
             "name": "banana_portfolio_plan",
-            "description": "Plan a bounded parallel comparison across up to three prompts and three Gemini image models, then issue one 30-minute single-use local approval ID. No Google network call.",
+            "description": "Check and cost a comparison of up to three prompts and three Gemini image models and store one plan for 15 minutes. This never calls Google.",
             "inputSchema": _schema(
-                {
-                    "prompts": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 3,
-                    },
-                    "models": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 3,
-                    },
-                    "aspect_ratio": {"type": "string", "default": "1:1"},
-                    "image_size": {"type": "string", "default": "auto"},
-                    "references": {
-                        "type": "array",
-                        "items": REFERENCE_ITEM_SCHEMA,
-                        "default": [],
-                    },
-                    "visual_brief": VISUAL_BRIEF_SCHEMA,
-                    "output_dir": {"type": "string"},
-                    "workers": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 3,
-                        "default": 3,
-                    },
-                    "mime_type": {
-                        "type": "string",
-                        "enum": ["image/jpeg"],
-                        "default": "image/jpeg",
-                    },
-                    "record_prompt": {"type": "boolean", "default": False},
-                },
-                ["prompts", "models", "visual_brief"],
+                PORTFOLIO_PLAN_PROPERTIES, ["prompts", "models", "visual_brief"]
             ),
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": False,
-            },
+            "annotations": _hints(),
         },
         {
             "name": "banana_portfolio_generate",
-            "description": "Execute a previously approved bounded portfolio in parallel. This can make up to nine paid Gemini requests.",
+            "description": "Run one planned portfolio in parallel, up to nine paid Gemini requests. Needs the approval_id of a banana_portfolio_plan with the same arguments. Claude Code asks the user, and without their yes the server refuses.",
             "inputSchema": _schema(
-                {
-                    "prompts": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 3,
-                    },
-                    "models": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "minItems": 1,
-                        "maxItems": 3,
-                    },
-                    "aspect_ratio": {"type": "string", "default": "1:1"},
-                    "image_size": {"type": "string", "default": "auto"},
-                    "references": {
-                        "type": "array",
-                        "items": REFERENCE_ITEM_SCHEMA,
-                        "default": [],
-                    },
-                    "visual_brief": VISUAL_BRIEF_SCHEMA,
-                    "approval_id": {"type": "string"},
-                    "output_dir": {"type": "string"},
-                    "workers": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": 3,
-                        "default": 3,
-                    },
-                    "mime_type": {
-                        "type": "string",
-                        "enum": ["image/jpeg"],
-                        "default": "image/jpeg",
-                    },
-                    "record_prompt": {"type": "boolean", "default": False},
-                },
+                {**PORTFOLIO_PLAN_PROPERTIES, **APPROVAL_PROPERTIES},
                 ["prompts", "models", "visual_brief", "approval_id"],
             ),
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": True,
-            },
+            "annotations": _hints(open_world=True),
             "_meta": {"anthropic/requiresUserInteraction": True},
         },
         {
@@ -518,20 +539,24 @@ def tool_definitions() -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "image": {"type": "string"},
-                    "text": {"type": "string", "minLength": 1},
+                    "image": {"type": "string", "maxLength": MAX_PATH_LENGTH},
+                    "text": {"type": "string", "minLength": 1, "maxLength": 20000},
                     "layers": {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 64,
                         "items": {"oneOf": [TEXT_LAYER_SCHEMA, IMAGE_LAYER_SCHEMA]},
                     },
-                    "output": {"type": "string"},
+                    "output": {"type": "string", "maxLength": MAX_PATH_LENGTH},
                     "x": {"type": "number"},
                     "y": {"type": "number"},
                     "font_size": {"type": "number", "exclusiveMinimum": 0},
-                    "font_family": {"type": "string", "default": "sans-serif"},
-                    "font_file": {"type": "string"},
+                    "font_family": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "default": "sans-serif",
+                    },
+                    "font_file": {"type": "string", "maxLength": MAX_PATH_LENGTH},
                     "font_weight": {"type": "string", "default": "normal"},
                     "fill": {"type": "string", "default": "#ffffff"},
                     "anchor": {
@@ -552,11 +577,8 @@ def tool_definitions() -> list[dict[str, Any]]:
                 ],
                 "additionalProperties": False,
             },
-            "annotations": {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "openWorldHint": False,
-            },
+            # The second call with the same arguments finds the file and refuses.
+            "annotations": _hints(idempotent=True),
         },
     ]
 
@@ -641,6 +663,15 @@ def _execution_result(result: dict[str, Any]) -> dict[str, Any]:
                 ),
             }
         )
+        if len(image["data"]) > MAX_INLINE_IMAGE_CHARS:
+            content.append(
+                {
+                    "type": "text",
+                    "text": "This picture is saved, but too large to show here. "
+                    f"Open the file to review it: {attribution['artifact_path']}",
+                }
+            )
+            continue
         content.append(
             {"type": "image", "data": image["data"], "mimeType": image["mime_type"]}
         )
@@ -761,101 +792,91 @@ def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
     if not isinstance(schema, dict):
         raise BananaError("unknown_tool", "Unknown MCP tool name.")
     if not _schema_value_matches(arguments, schema):
+        for field, rules in schema["properties"].items():
+            value, limit = arguments.get(field), rules.get("maxLength")
+            if isinstance(value, str) and limit is not None and len(value) > limit:
+                raise BananaError(
+                    "invalid_arguments",
+                    f"{field} is longer than {limit} characters. Shorten it and try again.",
+                )
         raise BananaError(
             "invalid_arguments",
             "Tool arguments do not match the declared input schema.",
         )
 
 
-def _execute_single(arguments: dict[str, Any], operation: str) -> dict[str, Any]:
-    references = arguments.get("references", [])
-    previous_id = arguments.get("previous_interaction_id")
-    actual_operation = (
-        "continue" if previous_id and operation == "generate" else operation
-    )
-    result = execute_image(
-        operation=actual_operation,
-        prompt=arguments["prompt"],
-        approval_id=arguments["approval_id"],
-        model=arguments.get("model"),
+def _single_request(arguments: dict[str, Any], operation: str) -> dict[str, Any]:
+    """The keywords of build_plan and execute_image, the same for plan and call."""
+    return {
+        "operation": operation,
+        "prompt": arguments["prompt"],
+        "model": arguments.get("model"),
+        "aspect_ratio": arguments.get("aspect_ratio", "1:1"),
+        "image_size": arguments.get("image_size", "auto"),
+        "reference_paths": arguments.get("references", []),
+        "video_url": arguments.get("video_url"),
+        "previous_interaction_id": arguments.get("previous_interaction_id"),
+        "thinking_level": arguments.get("thinking_level"),
+        "web_search": bool(arguments.get("web_search", False)),
+        "image_search": bool(arguments.get("image_search", False)),
+        "store": bool(arguments.get("store", False)),
+        "mime_type": arguments.get("mime_type", "image/jpeg"),
+        "background": arguments.get("background", "auto"),
+        "destination": arguments.get("output_dir"),
+        "label": arguments.get("label", "image"),
+        "record_prompt": bool(arguments.get("record_prompt", False)),
+        "visual_brief": arguments.get("visual_brief"),
+    }
+
+
+def _portfolio(arguments: dict[str, Any]) -> dict[str, Any]:
+    return build_portfolio_plan(
+        prompts=arguments["prompts"],
+        models=arguments["models"],
         aspect_ratio=arguments.get("aspect_ratio", "1:1"),
         image_size=arguments.get("image_size", "auto"),
-        reference_paths=references,
-        video_url=arguments.get("video_url"),
-        previous_interaction_id=previous_id,
-        thinking_level=arguments.get("thinking_level"),
-        web_search=bool(arguments.get("web_search", False)),
-        image_search=bool(arguments.get("image_search", False)),
-        store=bool(arguments.get("store", False)),
-        mime_type=arguments.get("mime_type", "image/jpeg"),
+        reference_paths=arguments.get("references", []),
         destination=arguments.get("output_dir"),
-        label=arguments.get("label", "image"),
+        workers=int(arguments.get("workers", 3)),
+        mime_type=arguments.get("mime_type", "image/jpeg"),
         record_prompt=bool(arguments.get("record_prompt", False)),
         visual_brief=arguments.get("visual_brief"),
     )
-    return _execution_result(result)
 
 
 def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def approve(plan: dict[str, Any]) -> str:
+        return approve_tool_call(
+            arguments["approval_id"], arguments.get("approval_ticket"), plan
+        )
+
     if name == "banana_models":
         return _text_result(load_catalog())
     if name == "banana_plan":
-        plan = build_plan(
-            operation=arguments.get("operation", "generate"),
-            prompt=arguments["prompt"],
-            model=arguments.get("model"),
-            aspect_ratio=arguments.get("aspect_ratio", "1:1"),
-            image_size=arguments.get("image_size", "auto"),
-            reference_paths=arguments.get("references", []),
-            video_url=arguments.get("video_url"),
-            previous_interaction_id=arguments.get("previous_interaction_id"),
-            thinking_level=arguments.get("thinking_level"),
-            web_search=bool(arguments.get("web_search", False)),
-            image_search=bool(arguments.get("image_search", False)),
-            store=bool(arguments.get("store", False)),
-            mime_type=arguments.get("mime_type", "image/jpeg"),
-            destination=arguments.get("output_dir"),
-            label=arguments.get("label", "image"),
-            record_prompt=bool(arguments.get("record_prompt", False)),
-            visual_brief=arguments.get("visual_brief"),
+        operation = arguments.get("operation", "generate")
+        plan = build_plan(**_single_request(arguments, operation))
+        paid_tool = "banana_edit" if operation == "edit" else "banana_generate"
+        return _text_result(tool_plan(plan, checked_public_plan(plan), paid_tool))
+    if name in {"banana_generate", "banana_edit"}:
+        operation = "edit" if name == "banana_edit" else "generate"
+        if operation == "generate" and arguments.get("previous_interaction_id"):
+            operation = "continue"
+        return _execution_result(
+            execute_image(approve=approve, **_single_request(arguments, operation))
         )
-        return _text_result(issue_public_plan(plan))
-    if name == "banana_generate":
-        return _execute_single(arguments, "generate")
-    if name == "banana_edit":
-        return _execute_single(arguments, "edit")
     if name == "banana_portfolio_plan":
-        portfolio = build_portfolio_plan(
-            prompts=arguments["prompts"],
-            models=arguments["models"],
-            aspect_ratio=arguments.get("aspect_ratio", "1:1"),
-            image_size=arguments.get("image_size", "auto"),
-            reference_paths=arguments.get("references", []),
-            destination=arguments.get("output_dir"),
-            workers=int(arguments.get("workers", 3)),
-            mime_type=arguments.get("mime_type", "image/jpeg"),
-            record_prompt=bool(arguments.get("record_prompt", False)),
-            visual_brief=arguments.get("visual_brief"),
+        portfolio = _portfolio(arguments)
+        return _text_result(
+            tool_plan(
+                portfolio,
+                checked_public_portfolio_plan(portfolio),
+                "banana_portfolio_generate",
+            )
         )
-        return _text_result(issue_public_portfolio_plan(portfolio))
     if name == "banana_portfolio_generate":
-        portfolio = build_portfolio_plan(
-            prompts=arguments["prompts"],
-            models=arguments["models"],
-            aspect_ratio=arguments.get("aspect_ratio", "1:1"),
-            image_size=arguments.get("image_size", "auto"),
-            reference_paths=arguments.get("references", []),
-            destination=arguments.get("output_dir"),
-            workers=int(arguments.get("workers", 3)),
-            mime_type=arguments.get("mime_type", "image/jpeg"),
-            record_prompt=bool(arguments.get("record_prompt", False)),
-            visual_brief=arguments.get("visual_brief"),
+        return _execution_result(
+            execute_portfolio(portfolio=_portfolio(arguments), approve=approve)
         )
-        result = execute_portfolio(
-            portfolio=portfolio,
-            approval_id=arguments["approval_id"],
-        )
-        return _execution_result(result)
     if name == "banana_typeset":
         if "layers" in arguments:
             result = compose_image(
@@ -1018,7 +1039,7 @@ def _valid_method(value: Any) -> bool:
 
 
 class McpSession:
-    """Enforce the MCP initialize/initialized lifecycle for one stdio peer."""
+    """Serve requests that stand alone, and one older client that sends `initialize`."""
 
     def __init__(self) -> None:
         self.state = "new"
@@ -1033,6 +1054,8 @@ class McpSession:
             return handle_message(message)
 
         method = message["method"]
+        if method != "initialize" and _names_its_version(message):
+            return _handle_stateless(message)
         if method == "ping":
             return handle_message(message)
 
@@ -1044,7 +1067,12 @@ class McpSession:
                 return response
             if "id" not in message:
                 return None
-            return _jsonrpc_error(request_id, -32002, "Server not initialized.")
+            return _jsonrpc_error(
+                request_id,
+                -32602,
+                f"Invalid params: every request needs {META_VERSION} and "
+                f"{META_CAPABILITIES} in _meta. Older clients send initialize first.",
+            )
 
         if self.state == "awaiting_initialized":
             if method == "notifications/initialized" and "id" not in message:
@@ -1055,7 +1083,9 @@ class McpSession:
             if "id" not in message:
                 return None
             return _jsonrpc_error(
-                request_id, -32002, "Server initialization is incomplete."
+                request_id,
+                -32600,
+                "Server initialization is incomplete. Send notifications/initialized first.",
             )
 
         if method == "initialize":
@@ -1065,6 +1095,77 @@ class McpSession:
         if method == "notifications/initialized":
             return None
         return handle_message(message)
+
+
+def _request_meta(message: dict[str, Any]) -> dict[str, Any]:
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def _names_its_version(message: dict[str, Any]) -> bool:
+    """True for a request in the style of 2026-07-28, also when it is incomplete."""
+    meta = _request_meta(message)
+    return any(key in meta for key in (META_VERSION, META_CAPABILITIES, META_CLIENT))
+
+
+def _handle_stateless(message: dict[str, Any]) -> dict[str, Any] | None:
+    """Answer one MCP 2026-07-28 request. Nothing is remembered between requests."""
+    if "id" not in message:
+        return None
+    request_id = message["id"]
+    if not isinstance(request_id, (str, int)):
+        return _jsonrpc_error(
+            None, -32600, "Invalid Request: the id must be a string or an integer."
+        )
+    meta = _request_meta(message)
+    version = meta.get(META_VERSION)
+    if not _safe_protocol_string(
+        version, field="MCP protocol version", max_length=64
+    ) or not isinstance(meta.get(META_CAPABILITIES), dict):
+        return _jsonrpc_error(
+            request_id,
+            -32602,
+            f"Invalid params: _meta needs {META_VERSION} as a string and "
+            f"{META_CAPABILITIES} as an object.",
+        )
+    if version not in STATELESS_PROTOCOL_VERSIONS:
+        return _jsonrpc_error(
+            request_id,
+            -32022,
+            "Unsupported protocol version",
+            {"supported": list(STATELESS_PROTOCOL_VERSIONS), "requested": version},
+        )
+
+    method, params = message["method"], message["params"]
+    result: dict[str, Any]
+    if method == "server/discover":
+        result = {
+            "supportedVersions": list(STATELESS_PROTOCOL_VERSIONS),
+            "capabilities": {"tools": {"listChanged": False}},
+            **CACHE_HINTS,
+        }
+    elif method == "tools/list":
+        result = {"tools": tool_definitions(), **CACHE_HINTS}
+    elif method == "tools/call":
+        names = {tool["name"] for tool in tool_definitions()}
+        if isinstance(params.get("name"), str) and params["name"] not in names:
+            return _jsonrpc_error(request_id, -32602, "Unknown tool.")
+        response = handle_message(message)
+        if response is None or "result" not in response:
+            return response
+        result = response["result"]
+    else:
+        return _jsonrpc_error(request_id, -32601, "Method not found.")
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": {
+            "resultType": "complete",
+            **result,
+            "_meta": {META_SERVER: {"name": SERVER_NAME, "version": SERVER_VERSION}},
+        },
+    }
 
 
 def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
@@ -1146,6 +1247,15 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def main() -> int:
+    if any(argument.split("=")[0] == "--plan" for argument in sys.argv[1:]):
+        # `approval_gate.py run` starts this file again for a plan of the server.
+        print(
+            "This plan is run by the Banana tool, not by this command. Nothing was "
+            "sent. Go back to Claude Code and let it call the paid tool again with "
+            "the same approval_id.",
+            file=sys.stderr,
+        )
+        return 2
     transport = Transport(sys.stdin.buffer, sys.stdout.buffer)
     session = McpSession()
     while True:

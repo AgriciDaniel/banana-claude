@@ -1,34 +1,48 @@
 #!/usr/bin/env python3
-"""Plan or execute one Gemini image generation interaction.
+"""Plan or run one Gemini image generation.
 
-Planning is the default and performs no Google request. It issues a short-lived
-single-use approval ID. Execution requires both --execute and that exact ID.
-Credentials are read only from the environment.
+Without --plan this sends nothing: it prints a plan with the price and exits 3.
+The paid call runs only after a person approved exactly that plan, through the
+command that the plan names. Credentials are read only from the environment.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+from typing import Any
+
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from banana_core import (
     BananaError,
     SecretSafeArgumentParser,
     build_plan,
     build_reference_specs,
+    checked_public_plan,
     execute_image,
-    issue_public_plan,
     load_visual_brief_file,
+)
+from paid_gate import (
+    add_approval_arguments,
+    approve_or_exit,
+    print_plan_and_exit,
+    treat_stop_as_ctrl_c,
+    use_utf8_output,
 )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
-        description="Plan or execute a Gemini image generation"
+        description="Plan or run a Gemini image generation",
+        epilog="Exit codes: 0 done, 1 error, 2 usage, 3 needs approval, "
+        "4 plan unknown, expired, used or changed.",
     )
     parser.add_argument("--prompt", required=True)
-    parser.add_argument("--model", default="gemini-nano-banana-2.1")
+    parser.add_argument("--model", help="Model ID, the catalog default if left out")
     parser.add_argument("--aspect-ratio", default="1:1")
     parser.add_argument("--resolution", default="auto")
     parser.add_argument(
@@ -64,7 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--video-url",
         help=(
-            "HTTPS YouTube watch or short URL syntax, Nano Banana 2.1 or Flash Image; "
+            "HTTPS YouTube watch or short URL syntax, not for Lite or Pro; "
             "existence, public status, and Google accessibility are user-asserted, "
             "not preflighted; an inaccessible URL can consume the one paid attempt"
         ),
@@ -78,7 +92,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow provider-side storage for continuation",
     )
-    parser.add_argument("--mime-type", choices=["image/jpeg"], default="image/jpeg")
+    parser.add_argument(
+        "--mime-type",
+        choices=["image/jpeg", "image/png"],
+        default="image/jpeg",
+        help="PNG only where the model supports it",
+    )
+    parser.add_argument(
+        "--background",
+        choices=["auto", "opaque", "transparent"],
+        default="auto",
+        help="Transparent needs --mime-type image/png and a model that supports it",
+    )
     parser.add_argument("--output-dir")
     parser.add_argument("--brief-file", help="UTF-8 JSON banana.visual-brief.v1 file")
     parser.add_argument("--label", default="generation")
@@ -87,14 +112,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Store raw prompt in the local metadata sidecar",
     )
-    parser.add_argument(
-        "--execute", action="store_true", help="Make the paid provider request"
-    )
-    parser.add_argument("--confirm", help="Single-use approval ID approved by the user")
+    add_approval_arguments(parser)
     return parser
 
 
 def main() -> int:
+    use_utf8_output()
+    treat_stop_as_ctrl_c()
     args = build_parser().parse_args()
     operation = "continue" if args.previous_interaction_id else "generate"
     try:
@@ -108,57 +132,31 @@ def main() -> int:
         visual_brief = (
             load_visual_brief_file(args.brief_file) if args.brief_file else None
         )
-        plan = build_plan(
-            operation=operation,
-            prompt=args.prompt,
-            model=args.model,
-            aspect_ratio=args.aspect_ratio,
-            image_size=args.resolution,
-            reference_paths=references,
-            video_url=args.video_url,
-            previous_interaction_id=args.previous_interaction_id,
-            thinking_level=args.thinking,
-            web_search=args.web_search,
-            image_search=args.image_search,
-            store=args.store,
-            mime_type=args.mime_type,
-            destination=args.output_dir,
-            label=args.label,
-            record_prompt=args.record_prompt,
-            visual_brief=visual_brief,
-        )
-        if not args.execute:
-            print(
-                json.dumps(
-                    {"network_called": False, "plan": issue_public_plan(plan)}, indent=2
-                )
-            )
-            return 0
-        if not args.confirm:
-            raise BananaError(
-                "confirmation_required",
-                "Execution requires --confirm with the single-use approval ID.",
-            )
-
+        request: dict[str, Any] = {
+            "operation": operation,
+            "prompt": args.prompt,
+            "model": args.model,
+            "aspect_ratio": args.aspect_ratio,
+            "image_size": args.resolution,
+            "reference_paths": references,
+            "video_url": args.video_url,
+            "previous_interaction_id": args.previous_interaction_id,
+            "thinking_level": args.thinking,
+            "web_search": args.web_search,
+            "image_search": args.image_search,
+            "store": args.store,
+            "mime_type": args.mime_type,
+            "background": args.background,
+            "destination": args.output_dir,
+            "label": args.label,
+            "record_prompt": args.record_prompt,
+            "visual_brief": visual_brief,
+        }
+        if not args.plan:
+            plan = build_plan(**request)
+            print_plan_and_exit(plan, checked_public_plan(plan))
         result = execute_image(
-            operation=operation,
-            prompt=args.prompt,
-            approval_id=args.confirm,
-            model=args.model,
-            aspect_ratio=args.aspect_ratio,
-            image_size=args.resolution,
-            reference_paths=references,
-            video_url=args.video_url,
-            previous_interaction_id=args.previous_interaction_id,
-            thinking_level=args.thinking,
-            web_search=args.web_search,
-            image_search=args.image_search,
-            store=args.store,
-            mime_type=args.mime_type,
-            destination=args.output_dir,
-            label=args.label,
-            record_prompt=args.record_prompt,
-            visual_brief=visual_brief,
+            approve=lambda plan: approve_or_exit(args.plan, plan), **request
         )
         result.pop("image_contents", None)
         print(json.dumps(result, indent=2, ensure_ascii=False))

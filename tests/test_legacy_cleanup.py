@@ -12,11 +12,20 @@ from unittest.mock import patch
 
 from tests._support import run_python
 
+import approval_gate
 import banana_core
 import legacy_cleanup
 
+from tests.test_local_scripts import run_approved
+
 
 class LegacyPublicInstallCleanupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     SYNTHETIC_KEY = "AI" + "za" + "SySyntheticBananaCleanupKeyNeverValid000000"
 
     @classmethod
@@ -243,20 +252,10 @@ class LegacyPublicInstallCleanupTests(unittest.TestCase):
             settings, raw, original = self.write_settings(home, mode=0o640)
             banana, banana_files = self.write_legacy_skill(home, "banana")
             nano, nano_files = self.write_legacy_skill(home, "nano-banana")
-            reviewed = run_python(
-                "legacy_cleanup.py",
-                "remediate",
-                "--dry-run",
-                "--json",
-                env={"HOME": directory},
-            )
-            fingerprint = json.loads(reviewed.stdout)["fingerprint"]
 
-            confirmed = run_python(
+            confirmed = run_approved(
                 "legacy_cleanup.py",
                 "remediate",
-                "--confirm",
-                fingerprint,
                 "--json",
                 env={"HOME": directory},
             )
@@ -304,11 +303,9 @@ class LegacyPublicInstallCleanupTests(unittest.TestCase):
                 clean_payload["credential_rotation_or_revocation_required"]
             )
 
-            repeated = run_python(
+            repeated = run_approved(
                 "legacy_cleanup.py",
                 "remediate",
-                "--confirm",
-                fingerprint,
                 "--json",
                 env={"HOME": directory},
             )
@@ -454,40 +451,44 @@ class LegacyPublicInstallCleanupTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "not a directory\n")
             self.assert_no_synthetic_key(refused.stdout, refused.stderr)
 
-    def test_changed_settings_after_review_are_refused_without_backup_or_overwrite(
+    def test_changed_settings_after_inspection_are_refused_without_backup(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"HOME": directory}, clear=False),
+        ):
             home = Path(directory)
             settings, _raw, value = self.write_settings(home)
-            reviewed = run_python(
-                "legacy_cleanup.py",
-                "remediate",
-                "--dry-run",
-                "--json",
-                env={"HOME": directory},
-            )
-            fingerprint = json.loads(reviewed.stdout)["fingerprint"]
+            inspection = legacy_cleanup.inspect_state()
+            fingerprint = legacy_cleanup._fingerprint(inspection)
             value["concurrent"] = "writer"
             changed = (json.dumps(value, indent=2) + "\n").encode()
             settings.write_bytes(changed)
 
-            refused = run_python(
-                "legacy_cleanup.py",
-                "remediate",
-                "--confirm",
-                fingerprint,
-                "--json",
-                env={"HOME": directory},
-            )
-            self.assertEqual(refused.returncode, 1)
-            self.assertIn("cleanup_confirmation_mismatch", refused.stderr)
+            with self.assertRaises(legacy_cleanup.CleanupError) as caught:
+                legacy_cleanup.remediate_confirmed(inspection, fingerprint)
+            self.assertEqual(caught.exception.code, "cleanup_state_changed")
+            with self.assertRaises(legacy_cleanup.CleanupError) as caught:
+                legacy_cleanup.remediate_confirmed(
+                    legacy_cleanup.inspect_state(), fingerprint
+                )
+            self.assertEqual(caught.exception.code, "cleanup_confirmation_mismatch")
             self.assertEqual(settings.read_bytes(), changed)
             self.assertEqual(
                 list((home / ".claude").glob("banana-legacy-settings-backup-*")),
                 [],
             )
-            self.assert_no_synthetic_key(refused.stdout, refused.stderr)
+
+    def test_the_plan_does_not_show_the_stored_key(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            settings, raw, _value = self.write_settings(Path(directory))
+            planned = run_python(
+                "legacy_cleanup.py", "remediate", "--json", env={"HOME": directory}
+            )
+            self.assertEqual(planned.returncode, 3)
+            self.assert_no_synthetic_key(planned.stdout, planned.stderr)
+            self.assertEqual(settings.read_bytes(), raw)
 
     @unittest.skipUnless(
         os.name != "nt" and hasattr(os, "O_DIRECTORY"),

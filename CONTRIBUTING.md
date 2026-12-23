@@ -17,6 +17,21 @@ Contributions are welcome! Here's how to help.
 - Documentation improvements
 - Post-processing recipes
 
+## What we do not merge
+
+We do not add a new third party service, paid API, affiliate link, or brand
+placement through a pull request. People install this plugin and give it a paid
+key, so every new host or product in it needs our own decision and our own code.
+
+A maintainer reads every contribution as text and never runs contributor code on
+their own machine. Each new URL, host, dependency, hook, workflow, script, and
+instruction line is reviewed one by one. If the idea is good, we usually write it
+again ourselves and credit you in `CHANGELOG.md`.
+
+The "Risky changes" check lists these lines for each pull request. It fails for a
+host that is new to the repository. A maintainer decides about that host and, if
+it is wanted, adds it to `tools/ci/allowed-hosts.txt` on `main` first.
+
 ## Guidelines
 
 - Keep `SKILL.md` under 500 lines and use progressive references.
@@ -36,6 +51,10 @@ Contributions are welcome! Here's how to help.
 - Install the pinned development-only verification tools with
   `python3 -m pip install --disable-pip-version-check -r requirements-dev.txt`.
 - Run `python3 -m unittest discover -s tests -v`.
+- Run `APPROVAL_GATE=skills/banana/scripts/approval_gate.py
+  APPROVAL_HOOKS=hooks/hooks.json python3 -m pytest tests/gate`.
+- Never edit `skills/banana/scripts/approval_gate.py` or `tests/gate/`. Other
+  repositories share them, and a test holds their SHA-256.
 - Run `python3 -m compileall -q skills/banana/scripts tools tests`.
 - Run `ruff check skills/banana/scripts tools tests` and
   `ruff format --check skills/banana/scripts tools tests`.
@@ -47,7 +66,7 @@ Contributions are welcome! Here's how to help.
 - Keep history in `CHANGELOG.md`; do not rewrite an older release entry to make
   it look current. Mark historical sections clearly enough that retrieval does
   not mistake them for current operating guidance.
-- Follow the version locations in `CLAUDE.md` when preparing a release.
+- Follow the version locations in `.claude/CLAUDE.md` when preparing a release.
 
 Before release, use a disposable Claude Code profile to load the plugin, inspect
 the registered skill, agents, and MCP server, run an offline plan, and verify

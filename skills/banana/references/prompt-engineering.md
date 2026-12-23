@@ -8,11 +8,21 @@ This guidance follows current Google image prompting principles and source-led
 visual direction practices. It does not claim access to a hidden model prompt,
 fixed component weights, magic words, or a universal word count.
 
-Primary Google sources, last checked 2026-10-18:
+Google's own guides, last checked 2026-12-22:
 
-- <https://ai.google.dev/gemini-api/docs/image-generation>
-- <https://deepmind.google/models/gemini-image/prompt-guide/>
+- <https://aistudio.google.com/docs/image-generation#prompt-guide>
+- <https://deepmind.google/models/nano-banana/prompt-guide/>
 - <https://cloud.google.com/blog/products/ai-machine-learning/ultimate-prompting-guide-for-nano-banana>
+  (Nano Banana 3, dated 2026-12-09)
+
+Contents: [The control system](#the-actual-control-system) ·
+[Visual brief](#compact-visual-brief) · [Contract](#versioned-contract) ·
+[References](#references) · [Review tests](#review-tests) ·
+[Prompt](#compile-the-minimum-sufficient-prompt) ·
+[Patterns per operation](#operation-specific-patterns) · [Composition](#composition) ·
+[Lighting](#lighting-and-rendering) · [Exclusions](#exclusions-and-priorities) ·
+[Comparing and refining](#divergence-and-convergence) ·
+[Review and failures](#review-and-failure-routing)
 
 ## The actual control system
 
@@ -264,11 +274,19 @@ SAFE AREA: keep the upper-left third empty for headline copy.
 
 ```text
 Using reference 1 as the original, change only [target] to [new state].
-Preserve exactly [identity, pose, geometry, crop, lighting, background, logo,
-and text]. Integrate the change with the existing [perspective, shadows,
-reflections, occlusion, and edge behavior]. Keep every untouched area as it is
-in reference 1, including the original framing.
+Integrate the change with the existing [perspective, shadows, reflections,
+occlusion, and edge behavior]. Keep [identity, pose, geometry, crop, lighting,
+background, logo, and text] exactly as in reference 1. Change nothing else.
 ```
+
+End every edit with that keep clause, and name what must stay. Point at one clear
+target: by position ("the lamp on the left"), by reference number, or by a coloured
+mark in the picture, with a request to remove the mark.
+
+Work from the approved master. Branch each variant from it in one or two steps
+instead of a long chain, because quality softens along the chain. Draft at 1K or 2K
+and go to 4K or 8K last. Banana has no upscaling mode yet: a new edit at a larger size
+can change details, so compare it with the master.
 
 If the edit damages identity or structure, return to the original rather than
 editing the degraded result again.
@@ -308,7 +326,7 @@ SVG logo as a PNG first rather than embedding arbitrary source SVG.
 A useful brand contract contains:
 
 - approved logo assets and prohibited transformations;
-- palette roles, not only hex swatches;
+- palette roles with their HEX values, such as `#1626C7` for the headline;
 - real type assets and fallbacks;
 - photography or illustration grammar;
 - materials, lighting, recurring motifs, and composition tendencies;
@@ -320,8 +338,9 @@ A useful brand contract contains:
 1. Freeze the copy before generation.
 2. Put every exact string in quotes.
 3. Describe the type style in words, such as "a bold, condensed sans-serif in
-   white" or "a hand-lettered brush script", rather than relying on a font name
-   the model may not know.
+   white" or "a hand-lettered brush script". You can add the name of a common web
+   font. For a proprietary font the model uses the closest match, so attach a
+   sample or typeset the text afterward. Give colors as HEX values.
 4. For localized copy, name the language and script, for example "the Japanese
    headline in Japanese kanji and kana".
 5. Specify hierarchy, line breaks, alignment, placement, contrast, and safe
@@ -350,23 +369,14 @@ miscount, or misrepresent data. Review every label and value.
 If Search is used, display citations and returned Google Search Suggestions
 together to the same initiating user, then keep that attribution data
 transient. Do not copy it into sidecars, indexes, or a reusable corpus. Do not
-turn generated graphics into a source of truth. Disclose Google's mandatory
-30-day retention for Search-grounded request and response data before approval,
-even when the Interactions request uses `store: false`.
+turn generated graphics into a source of truth. Before approval, state the Search
+price and how long Google keeps the request (`cost-tracking.md`).
 
 ### Video-derived image
 
-Banana routes video-to-image to Nano Banana 2.1 and the deprecated Gemini 3.1
-Flash Image route. Google also documents video input for Lite, but Banana has
-not validated that generateContent path, so Lite and Pro reject video. Banana
-accepts only the supported HTTPS YouTube watch or short URL syntax with a
-syntactically valid 11-character video ID. Banana does not preflight whether
-the video exists, is public, or is accessible to Google. Passing the URL
-asserts those conditions, and an inaccessible URL can consume the one paid
-provider attempt. State the target asset and what to derive from the video,
-such as a poster, thumbnail, or summary graphic. Do not imply that the
-generated image is an actual frame unless a frame extraction workflow proves
-that.
+State the target asset and what to derive from the video, such as a poster, a
+thumbnail, or a summary graphic. Do not call the result a frame of the video. Which
+models take a video, and which links work, is in `gemini-models.md`.
 
 ## Composition
 

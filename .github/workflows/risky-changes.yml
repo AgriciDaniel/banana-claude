@@ -1,0 +1,41 @@
+name: Risky changes
+
+# Lists new hosts, URLs, dependencies, hooks, workflows, scripts and instruction
+# lines of a pull request for the reviewer. The pull request is fetched as git
+# data and never checked out or run. The script comes from the base commit.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: risky-changes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  risky-changes:
+    name: Risky changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List what a person must review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ ! -f tools/ci/flag_risky_changes.py ]; then
+            echo "::warning::The base commit has no review script yet. Nothing was listed."
+            exit 0
+          fi
+          git fetch --no-tags --quiet origin "refs/pull/${PR_NUMBER}/head"
+          python3 -I tools/ci/flag_risky_changes.py "${BASE_SHA}" "${HEAD_SHA}"

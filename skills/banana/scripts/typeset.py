@@ -11,14 +11,20 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
+# `python3 -I` leaves the script's own folder out of the path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import approval_gate
 from banana_core import (
     BananaError,
     SecretSafeArgumentParser,
     _atomic_write,
+    _open_secure_directory,
     _read_regular_file_bounded,
     enforce_json_nesting_limit,
     image_dimensions,
@@ -474,6 +480,52 @@ def render_composite_svg(
     return svg.encode("utf-8"), metadata
 
 
+def _existing_output(output: Path) -> str | None:
+    """Digest of the file at the output path, or None when the path is free."""
+    try:
+        metadata = os.lstat(output)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(metadata.st_mode):
+        return f"link to {os.readlink(output)}"
+    if not stat.S_ISREG(metadata.st_mode):
+        raise BananaError(
+            "output_exists",
+            f"The output path is not a regular file: {output}. Choose a new path.",
+        )
+    with output.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _write_output(
+    output: Path, svg: bytes, *, force: bool, plan_id: str | None
+) -> None:
+    """Write the SVG. Replacing an existing file needs a person's approval."""
+    current = _existing_output(output) if force else None
+    if current is not None:
+        # The same walk as the write, so a linked folder is refused before the gate.
+        descriptor = _open_secure_directory(output.parent)
+        if descriptor is not None:
+            os.close(descriptor)
+        if not os.access(output.parent, os.W_OK | os.X_OK):
+            raise BananaError(
+                "output_not_writable",
+                f"The output folder cannot be written: {output.parent}. "
+                "Nothing was replaced, and no approval was asked for.",
+            )
+        approval_gate.gate_or_exit(
+            plan_id,
+            app="banana-claude",
+            action="replace a file with a new SVG",
+            target=str(output),
+            items=1,
+            max_cost_usd="0",
+            details=["replaces the file or link that is there now, no backup is kept"],
+            inputs={"current file": current, "new file": svg},
+        )
+    _atomic_write(output, svg, replace=current is not None)
+
+
 def typeset_image(
     *,
     image_path: str | Path,
@@ -489,6 +541,7 @@ def typeset_image(
     anchor: str = "start",
     line_height: float = 1.2,
     force: bool = False,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     image = Path(image_path).expanduser().resolve()
     output = _output_path(image, output_path, suffix="-typeset.svg")
@@ -515,7 +568,7 @@ def typeset_image(
         anchor=anchor,
         line_height=line_height,
     )
-    _atomic_write(output, svg, replace=force)
+    _write_output(output, svg, force=force, plan_id=plan_id)
     return {
         "ok": True,
         "visual_review_status": "needs_review",
@@ -537,6 +590,7 @@ def compose_image(
     layers: list[dict[str, Any]],
     output_path: str | Path | None = None,
     force: bool = False,
+    plan_id: str | None = None,
 ) -> dict[str, Any]:
     image = Path(image_path).expanduser().resolve()
     output = _output_path(image, output_path, suffix="-composite.svg")
@@ -551,7 +605,7 @@ def compose_image(
             f"Output already exists: {output}. Choose a new path or explicitly replace it.",
         )
     svg, metadata = render_composite_svg(image_path=image, layers=layers)
-    _atomic_write(output, svg, replace=force)
+    _write_output(output, svg, force=force, plan_id=plan_id)
     return {
         "ok": True,
         "visual_review_status": "needs_review",
@@ -569,7 +623,8 @@ def compose_image(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SecretSafeArgumentParser(
-        description="Compose exact text and trusted raster assets into a deterministic SVG"
+        description="Compose exact text and trusted raster assets into a deterministic SVG",
+        epilog="Exit codes: 0 done, 1 error, 2 usage, 3 needs approval, 4 plan not valid.",
     )
     parser.add_argument("--image", required=True)
     text_group = parser.add_mutually_exclusive_group(required=True)
@@ -588,11 +643,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fill", default="#ffffff")
     parser.add_argument("--anchor", choices=["start", "middle", "end"], default="start")
     parser.add_argument("--line-height", type=float, default=1.2)
-    parser.add_argument("--force", action="store_true")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace an existing output file, with approval",
+    )
+    approval_gate.add_plan_argument(parser)
     return parser
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     args = build_parser().parse_args()
     try:
         if args.layers_file:
@@ -619,6 +682,7 @@ def main() -> int:
                 layers=layers_value,
                 output_path=args.output,
                 force=args.force,
+                plan_id=args.plan,
             )
         elif args.text_file:
             if args.x is None or args.y is None or args.font_size is None:
@@ -647,6 +711,7 @@ def main() -> int:
                 anchor=args.anchor,
                 line_height=args.line_height,
                 force=args.force,
+                plan_id=args.plan,
             )
         else:
             if args.x is None or args.y is None or args.font_size is None:
@@ -669,6 +734,7 @@ def main() -> int:
                 anchor=args.anchor,
                 line_height=args.line_height,
                 force=args.force,
+                plan_id=args.plan,
             )
         print(json.dumps(result, indent=2))
         return 0

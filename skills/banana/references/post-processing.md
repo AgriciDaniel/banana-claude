@@ -1,6 +1,12 @@
-# Post-Processing Pipeline Reference
+# Local work on finished pictures
 
-> Load this on-demand when the user needs image manipulation after generation.
+Read this for exact copy, transparency, resizing, and every other change to a
+file after generation. Nothing here is paid.
+
+Contents: [Prerequisites and the safe output helper](#prerequisites) ·
+[Provenance](#provenance-warning) · [Exact copy](#exact-copy-composition) ·
+[Resize](#resize-for-a-destination) · [Transparency](#transparency) ·
+[Manifest](#derived-artifact-manifest) · [Output sizes](#note-on-larger-output-tiers)
 
 ## Prerequisites
 
@@ -12,11 +18,11 @@ cd "/absolute/path/to/the/asset-directory"
 ```
 
 If changing directory is undesirable, replace every relative input and output
-with an absolute path. Bundled Banana scripts are invoked through
-`$CLAUDE_SKILL_DIR` and do not depend on the current directory.
+with an absolute path. `typeset.py` is in the scripts folder named in SKILL.md.
+Replace `SCRIPTS` in the examples with that folder.
 
-Banana saves every provider output as JPEG (`.jpg`), with a `.jpg.json`
-sidecar. Examples that read `input.png` accept a PNG or JPEG source; substitute
+Banana saves provider output as JPEG with a sidecar, or as PNG when the plan
+asked for PNG on Nano Banana 3. Examples that read `input.png` accept a PNG or JPEG source; substitute
 the actual file name. A JPEG source has no alpha channel and carries
 compression artifacts, so transparency recipes need a PNG output and closer
 edge inspection.
@@ -32,7 +38,8 @@ Do not install system packages without the user's approval. If ImageMagick is
 absent, report the missing optional dependency and provide the relevant package
 manager command instead of running it automatically.
 
-Load this fail-closed renderer before any output-producing example. The external
+Put this fail-closed renderer in the same Bash call as each output-producing
+example. It is a shell function, so it is gone in the next call. The external
 tool receives only a path inside a unique mode-0700 directory beside the final
 destination. After the tool exits successfully, the helper accepts exactly one
 nonempty, regular, single-link file and publishes it with `os.link()`. That link
@@ -43,7 +50,7 @@ file.
 
 ```bash
 banana_render_new_destination() {
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import os
 import shutil
 import stat
@@ -196,7 +203,7 @@ line, or an approved brand font must not be regenerated:
 
 ```bash
 banana_render_new_destination "final-exact-copy.svg" \
-  python3 "$CLAUDE_SKILL_DIR/scripts/typeset.py" \
+  python3 -I "SCRIPTS/typeset.py" \
     --image input.png --text "EXACT APPROVED COPY" \
     --x 120 --y 180 --font-size 64 --font-weight 700 \
     --font-file approved-font.woff2 \
@@ -222,7 +229,7 @@ For several text blocks or an exact supplied logo, use an ordered layer file:
 
 ```bash
 banana_render_new_destination "final-layered.svg" \
-  python3 "$CLAUDE_SKILL_DIR/scripts/typeset.py" --image input.png \
+  python3 -I "SCRIPTS/typeset.py" --image input.png \
     --layers-file layers.json --output "__BANANA_RENDER_OUTPUT__"
 ```
 
@@ -261,150 +268,42 @@ Center cropping is not universally appropriate. Reposition the crop when the
 focal subject, text, logo, or required safe area would be clipped, then inspect
 the delivery-size artifact.
 
-### Background Removal (Transparency)
+### Transparency
 
-These recipes accept a PNG or JPEG source and must write PNG, because JPEG has
-no alpha channel. JPEG compression leaves the background slightly uneven, so a
-JPEG source may need a higher `-fuzz` value; inspect edges before accepting.
+First choice: ask for it. Nano Banana 3 returns a PNG with a real alpha channel
+when the plan has `background: "transparent"` and PNG output. Check the alpha
+channel after saving, and look at hair, glass, and soft shadows closely.
+
+Use the steps below for a picture that already exists, or for a model without
+that option.
+
+**Remove a solid background.** The result must be PNG, because JPEG has no alpha
+channel. JPEG compression makes the background slightly uneven, so raise
+`-fuzz` in small steps. A value that is too high erases wanted colours.
 
 ```bash
-# Remove solid white background
-banana_render_new_destination "white-background-removed.png" \
+banana_render_new_destination "background-removed.png" \
   magick input.png -fuzz 10% -transparent white \
     "__BANANA_RENDER_OUTPUT__"
 
-# Remove solid color background (specify color)
-banana_render_new_destination "color-background-removed.png" \
-  magick input.png -fuzz 15% -transparent "#F0F0F0" \
+banana_render_new_destination "edges-cleaned.png" \
+  magick background-removed.png -channel A -blur 0x1 -level 50%,100% \
     "__BANANA_RENDER_OUTPUT__"
-
-# Clean edges after transparency (anti-alias)
-banana_render_new_destination "transparency-edges-cleaned.png" \
-  magick input.png -fuzz 10% -transparent white -channel A \
-    -blur 0x1 -level 50%,100% "__BANANA_RENDER_OUTPUT__"
-
-# Auto-crop transparent padding
-banana_render_new_destination "transparency-trimmed.png" \
-  magick input.png -trim +repage "__BANANA_RENDER_OUTPUT__"
 ```
 
-### Format Conversion
+**Green screen.** Only for a new picture with a clean, high-contrast subject on
+a route without real transparency. Put "on a solid bright green (#00FF00)
+background with clean edges around the subject" into the brief. Do not add it to
+a preservation edit.
 
 ```bash
-# PNG or JPEG to WebP (web-optimized, smaller file)
-banana_render_new_destination "converted.webp" \
-  magick input.png -quality 85 "__BANANA_RENDER_OUTPUT__"
-
-# PNG to JPEG (with white background for transparency)
-banana_render_new_destination "flattened.jpg" \
-  magick input.png -background white -flatten -quality 90 \
-    "__BANANA_RENDER_OUTPUT__"
-
-# PNG to AVIF (modern, smallest size)
-banana_render_new_destination "converted.avif" \
-  magick input.png -quality 80 "__BANANA_RENDER_OUTPUT__"
-
-# Approximate SVG trace, never a substitute for an approved vector logo master
-banana_render_new_destination "traced.svg" \
-  potrace input.pbm -s -o "__BANANA_RENDER_OUTPUT__"
+banana_render_new_destination "subject-keyed.png" \
+  ffmpeg -i input.png \
+    -vf "colorkey=0x00FF00:0.3:0.1,despill=type=green" \
+    -pix_fmt rgba "__BANANA_RENDER_OUTPUT__"
 ```
 
-Tracing can alter curves, counters, spacing, and small marks. Treat it as an
-approximate reconstruction and compare it with the brand owner's approved
-master before use. Exact-logo work should use the supplied approved vector or
-a reviewed trusted raster layer.
-
-### Color Adjustments
-
-```bash
-# Increase contrast
-banana_render_new_destination "contrast-adjusted.png" \
-  magick input.png -contrast-stretch 2%x1% "__BANANA_RENDER_OUTPUT__"
-
-# Warm color temperature
-banana_render_new_destination "warm-adjusted.png" \
-  magick input.png -modulate 100,110,105 "__BANANA_RENDER_OUTPUT__"
-
-# Cool color temperature
-banana_render_new_destination "cool-adjusted.png" \
-  magick input.png -modulate 100,90,95 "__BANANA_RENDER_OUTPUT__"
-
-# Desaturate (muted colors)
-banana_render_new_destination "desaturated.png" \
-  magick input.png -modulate 100,70,100 "__BANANA_RENDER_OUTPUT__"
-
-# Convert to grayscale
-banana_render_new_destination "grayscale.png" \
-  magick input.png -colorspace Gray "__BANANA_RENDER_OUTPUT__"
-
-# Sepia tone
-banana_render_new_destination "sepia.png" \
-  magick input.png -sepia-tone 80% "__BANANA_RENDER_OUTPUT__"
-```
-
-### Compositing
-
-```bash
-# Overlay watermark (bottom-right, 20% opacity)
-banana_render_new_destination "watermarked.png" \
-  magick base.png watermark.png -gravity southeast -geometry +20+20 \
-    -compose dissolve -define compose:args=20 -composite \
-    "__BANANA_RENDER_OUTPUT__"
-
-# Side-by-side comparison
-banana_render_new_destination "comparison-horizontal.png" \
-  magick input1.png input2.png +append "__BANANA_RENDER_OUTPUT__"
-
-# Vertical stack
-banana_render_new_destination "comparison-vertical.png" \
-  magick input1.png input2.png -append "__BANANA_RENDER_OUTPUT__"
-
-# Add padding/border
-banana_render_new_destination "bordered.png" \
-  magick input.png -bordercolor white -border 40 \
-    "__BANANA_RENDER_OUTPUT__"
-
-# Add rounded corners
-banana_render_new_destination "rounded.png" \
-  magick input.png \( +clone -alpha extract -draw \
-    "roundrectangle 0,0,%[fx:w-1],%[fx:h-1],20,20" \) \
-    -alpha off -compose CopyOpacity -composite \
-    "__BANANA_RENDER_OUTPUT__"
-```
-
-### Batch Processing
-
-```bash
-# Resize all Banana JPEG outputs in directory, skipping earlier thumbnails
-for f in ~/Documents/banana-claude/*.jpg; do
-  case "$f" in *_thumb.jpg) continue ;; esac
-  banana_derived_output="${f%.jpg}_thumb.jpg"
-  banana_render_new_destination "$banana_derived_output" \
-    magick "$f" -resize 800x800 "__BANANA_RENDER_OUTPUT__" || exit 1
-done
-
-# Convert all Banana JPEG outputs to WebP
-for f in ~/Documents/banana-claude/*.jpg; do
-  case "$f" in *_thumb.jpg) continue ;; esac
-  banana_derived_output="${f%.jpg}.webp"
-  banana_render_new_destination "$banana_derived_output" \
-    magick "$f" -quality 85 "__BANANA_RENDER_OUTPUT__" || exit 1
-done
-```
-
-## Animation (GIF/Video from Multiple Frames)
-
-```bash
-# Create GIF from multiple images
-banana_render_new_destination "animation.gif" \
-  magick -delay 100 frame1.png frame2.png frame3.png \
-    "__BANANA_RENDER_OUTPUT__"
-
-# Create MP4 from image sequence
-banana_render_new_destination "slideshow.mp4" \
-  ffmpeg -framerate 1 -pattern_type glob -i '*.jpg' \
-    -c:v libx264 -pix_fmt yuv420p "__BANANA_RENDER_OUTPUT__"
-```
+For hair, fur, glass, or smoke, use a segmentation or matting tool instead.
 
 ## Derived-artifact manifest
 
@@ -438,72 +337,3 @@ Gemini output pixels vary by model, tier, and aspect ratio. Treat the requested
 tier as a provider setting, not a promise of memorized dimensions. Check the
 actual artifact dimensions and destination requirements. Use a larger tier only
 when delivery justifies the additional nominal output cost.
-
-## Green Screen Transparency Pipeline
-
-When the delivery requires a verified alpha channel, do not assume the model
-output is transparent. Use a reviewed extraction or matting workflow. A simple
-chroma-key route is suitable only for clean, high-contrast subjects:
-
-### 1. Generate with a solid chroma background
-
-Provider output is JPEG, so the keyed source has no alpha and carries
-compression fringing around the subject. Expect to raise `-fuzz` or the FFmpeg
-similarity value modestly and to apply despill, then inspect edges closely.
-
-For a new asset only, add a chroma-background requirement to the frozen brief.
-Do not append it to a preservation edit when it conflicts with the original
-background or other locks:
-```
-on a solid bright green (#00FF00) chroma key background
-with clean edge separation between the subject and background
-```
-
-### 2. Remove green screen (ImageMagick)
-
-```bash
-banana_render_new_destination "subject-keyed-imagemagick.png" \
-  magick input.png -fuzz 20% -transparent "#00FF00" \
-    "__BANANA_RENDER_OUTPUT__"
-```
-
-### 3. Clean edges + trim (ImageMagick)
-
-```bash
-banana_render_new_destination "subject-keyed-clean-imagemagick.png" \
-  magick subject-keyed-imagemagick.png -channel A -blur 0x1 \
-    -level 50%,100% -trim +repage "__BANANA_RENDER_OUTPUT__"
-```
-
-### 4. Alternative (FFmpeg, better for batch)
-
-```bash
-banana_render_new_destination "subject-keyed-ffmpeg.png" \
-  ffmpeg -i input.png \
-    -vf "colorkey=0x00FF00:0.3:0.1,despill=type=green" \
-    -pix_fmt rgba "__BANANA_RENDER_OUTPUT__"
-```
-
-### Tips
-
-- `-fuzz 20%` handles slight color variation. JPEG fringing often needs a
-  somewhat higher value, but inspect the result before increasing it because a
-  broader tolerance can erase intended colors.
-- High-contrast edges help extraction but may still produce color spill.
-- FFmpeg can process repeated assets efficiently and includes a despill stage.
-- Always verify edges after conversion. Hair and fur may need manual touchup.
-- For important hair, fur, glass, smoke, or translucent material, prefer a
-  dedicated segmentation or matting workflow over chroma-key heuristics.
-
-## Quality Assessment
-
-```bash
-# Get image dimensions and info
-magick identify -verbose input.png | head -20
-
-# Check file size
-ls -lh input.png
-
-# Get exact pixel dimensions
-magick identify -format "%wx%h" input.png
-```

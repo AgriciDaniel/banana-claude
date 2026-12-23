@@ -12,14 +12,32 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests._support import run_python
+from tests._support import (
+    HELD_LINK_AVAILABLE,
+    check_intended_recovery,
+    run_python,
+)
 
+import approval_gate
 import presets
-from banana_core import BananaError, _atomic_write_at, _exclusive_rename_at
+from banana_core import (
+    BananaError,
+    _atomic_write_at,
+    _exclusive_rename_at,
+    get_model,
+)
 from presets import MAX_PRESET_BYTES, _bounded_preset_descriptor_read, load_preset
+
+from tests.test_local_scripts import run_approved
 
 
 class LegacyPresetMigrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Stands for a person's yes. The gate itself is tested in test_local_scripts.
+        gate = patch.object(approval_gate, "gate_or_exit")
+        gate.start()
+        self.addCleanup(gate.stop)
+
     @staticmethod
     def legacy_preset(**overrides: Any) -> dict[str, Any]:
         value: dict[str, Any] = {
@@ -78,7 +96,6 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     env={"BANANA_HOME": str(actual_home)},
                 )
                 self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
-                fingerprint = json.loads(reviewed.stdout)["fingerprint"]
                 source.chmod(0o640)
                 source.parent.chmod(0o750)
                 actual_home.chmod(0o755)
@@ -92,10 +109,10 @@ class LegacyPresetMigrationTests(unittest.TestCase):
 
                 commands = (
                     ("migrate-v1", "studio", "--dry-run"),
-                    ("migrate-v1", "studio", "--confirm", fingerprint),
+                    ("migrate-v1", "studio"),
                 )
                 for command in commands:
-                    with self.subTest(layout=layout, action=command[2]):
+                    with self.subTest(layout=layout, action=len(command)):
                         result = run_python(
                             "presets.py",
                             *command,
@@ -202,9 +219,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             )
             self.assertEqual(first_payload["proposal"]["default_aspect_ratio"], "16:9")
             self.assertEqual(first_payload["proposal"]["default_image_size"], "2K")
-            self.assertEqual(
-                first_payload["proposal"]["default_model"], "gemini-nano-banana-2.1"
-            )
+            self.assertEqual(first_payload["proposal"]["default_model"], get_model()[0])
             self.assertEqual(first_payload["mapping"]["direct"]["colors"], "palette")
             self.assertEqual(path.read_bytes(), raw)
             self.assertFalse((home / "backups").exists())
@@ -226,7 +241,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             self.assertEqual(default_preview.returncode, 0, default_preview.stderr)
             self.assertEqual(
                 json.loads(default_preview.stdout)["mapping"]["default_model"],
-                "set to the current catalog default, gemini-nano-banana-2.1",
+                f"set to the current catalog default, {get_model()[0]}",
             )
 
         for legacy_size in ("512", "512px"):
@@ -255,17 +270,15 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     reviewed["mapping"]["default_model"],
                     "set to gemini-3.1-flash-image, the first catalog model that "
                     "supports the legacy default_resolution 512, because the "
-                    "current catalog default, gemini-nano-banana-2.1, does not "
+                    f"current catalog default, {get_model()[0]}, does not "
                     "support it",
                 )
                 self.assertEqual(path.read_bytes(), raw)
 
-                confirmed = run_python(
+                confirmed = run_approved(
                     "presets.py",
                     "migrate-v1",
                     "studio",
-                    "--confirm",
-                    reviewed["fingerprint"],
                     env={"BANANA_HOME": directory},
                 )
                 self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
@@ -277,7 +290,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             path, raw = self.write_legacy(
-                home, self.legacy_preset(default_resolution="8K")
+                home, self.legacy_preset(default_resolution="16K")
             )
             rejected = run_python(
                 "presets.py",
@@ -290,48 +303,44 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             self.assertIn("invalid_legacy_preset", rejected.stderr)
             self.assertEqual(path.read_bytes(), raw)
 
-    def test_bad_confirmation_does_not_mutate_or_create_migration_state(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
+    def test_a_write_between_preparation_and_lock_is_refused(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
+        ):
             home = Path(directory)
             path, raw = self.write_legacy(home)
-            result = run_python(
-                "presets.py",
-                "migrate-v1",
-                "studio",
-                "--confirm",
-                "0" * 64,
-                env={"BANANA_HOME": directory},
-            )
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("migration_fingerprint_mismatch", result.stderr)
-            self.assertEqual(path.read_bytes(), raw)
-            self.assertFalse((home / "backups").exists())
-            self.assertFalse((home / ".locks").exists())
+            changed = raw + b"\n"
+            original_lock = presets._preset_lock
 
-    def test_cli_requires_exactly_one_migration_action(self) -> None:
+            def write_then_lock(name: str) -> Any:
+                path.write_bytes(changed)
+                return original_lock(name)
+
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
+            with (
+                patch("presets._preset_lock", side_effect=write_then_lock),
+                self.assertRaises(BananaError) as caught,
+            ):
+                presets.cmd_migrate_v1(args)
+
+            self.assertEqual(caught.exception.code, "migration_fingerprint_mismatch")
+            self.assertEqual(path.read_bytes(), changed)
+            self.assertFalse((home / "backups").exists())
+
+    def test_migrate_v1_without_options_only_makes_a_plan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             path, raw = self.write_legacy(home)
-            missing = run_python(
+            planned = run_python(
                 "presets.py",
                 "migrate-v1",
                 "studio",
                 env={"BANANA_HOME": directory},
             )
-            conflicting = run_python(
-                "presets.py",
-                "migrate-v1",
-                "studio",
-                "--dry-run",
-                "--confirm",
-                "0" * 64,
-                env={"BANANA_HOME": directory},
-            )
-            self.assertEqual(missing.returncode, 2)
-            self.assertEqual(conflicting.returncode, 2)
+            self.assertEqual(planned.returncode, 3)
             self.assertEqual(path.read_bytes(), raw)
             self.assertFalse((home / "backups").exists())
-            self.assertFalse((home / ".locks").exists())
 
     def test_confirm_creates_private_exact_backup_and_usable_schema_two_preset(
         self,
@@ -347,14 +356,11 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(preview.returncode, 0, preview.stderr)
-            fingerprint = json.loads(preview.stdout)["fingerprint"]
 
-            confirmed = run_python(
+            confirmed = run_approved(
                 "presets.py",
                 "migrate-v1",
                 "studio",
-                "--confirm",
-                fingerprint,
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(confirmed.returncode, 0, confirmed.stderr)
@@ -390,7 +396,10 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                 json.loads(listed.stdout)["presets"],
                 [{"name": "studio", "description": "Legacy approved direction"}],
             )
-            self.assertEqual(json.loads(shown.stdout), migrated)
+            self.assertEqual(
+                json.loads(shown.stdout),
+                {"source": str(path), "untrusted": True, **migrated},
+            )
 
     def test_only_exact_valid_legacy_shape_is_accepted(self) -> None:
         cases = {
@@ -531,7 +540,6 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     env={"BANANA_HOME": directory},
                 )
                 self.assertEqual(preview.returncode, 0, preview.stderr)
-                fingerprint = json.loads(preview.stdout)["fingerprint"]
                 outside = home / "outside"
                 outside.mkdir()
 
@@ -550,12 +558,10 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     (home / "presets").symlink_to(outside, target_is_directory=True)
                     (outside / "studio.json").write_bytes(raw)
 
-                confirmed = run_python(
+                confirmed = run_approved(
                     "presets.py",
                     "migrate-v1",
                     "studio",
-                    "--confirm",
-                    fingerprint,
                     env={"BANANA_HOME": directory},
                 )
                 self.assertEqual(confirmed.returncode, 1)
@@ -574,26 +580,16 @@ class LegacyPresetMigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             path, raw = self.write_legacy(home)
-            preview = run_python(
-                "presets.py",
-                "migrate-v1",
-                "studio",
-                "--dry-run",
-                env={"BANANA_HOME": directory},
-            )
-            fingerprint = json.loads(preview.stdout)["fingerprint"]
             lock_directory = home / ".locks" / "presets"
             lock_directory.mkdir(parents=True)
             outside = home / "outside.lock"
             outside.write_bytes(b"unchanged")
             (lock_directory / "studio.lock").symlink_to(outside)
 
-            confirmed = run_python(
+            confirmed = run_approved(
                 "presets.py",
                 "migrate-v1",
                 "studio",
-                "--confirm",
-                fingerprint,
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(confirmed.returncode, 1)
@@ -810,9 +806,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     expected_directory=expected_directory,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._atomic_write_at",
                 side_effect=recreate_then_publish,
@@ -888,9 +882,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     expected_directory=expected_directory,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._atomic_write_at",
                 side_effect=fail_then_race_recovery_publication,
@@ -953,9 +945,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     expected_directory=expected_directory,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch("presets._atomic_write_at", side_effect=fail_then_recover):
                 with self.assertRaises(BananaError) as caught:
                     presets.cmd_migrate_v1(args)
@@ -1002,9 +992,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                 backups[0].write_bytes(foreign)
                 raise BananaError("forced_root_error", "Forced root failure.")
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._atomic_write_at",
                 side_effect=replace_backup_then_fail,
@@ -1075,9 +1063,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     )
                 return original_read(descriptor, name=name)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with (
                 patch("presets._atomic_write_at", side_effect=publish),
                 patch(
@@ -1136,9 +1122,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             collision_bytes = b'{"existing":"private backup"}\n'
             collision.write_bytes(collision_bytes)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with (
                 patch("presets.datetime") as datetime_mock,
                 patch("presets.os.urandom", return_value=suffix),
@@ -1162,6 +1146,24 @@ class LegacyPresetMigrationTests(unittest.TestCase):
         "requires descriptor-relative no-replace rename",
     )
     def test_source_substitution_retains_and_reports_intended_identity(self) -> None:
+        self.check_source_substitution(linked=HELD_LINK_AVAILABLE)
+
+    @unittest.skipUnless(
+        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
+        "requires descriptor-relative no-replace rename",
+    )
+    def test_source_substitution_keeps_a_copy_without_a_link(self) -> None:
+        with patch(
+            "presets._link_held_preset_descriptor_at",
+            side_effect=BananaError(
+                "preset_migration_recovery_unavailable",
+                "No link by open file, as on macOS.",
+            ),
+        ) as link:
+            self.check_source_substitution(linked=False)
+        link.assert_called_once()
+
+    def check_source_substitution(self, *, linked: bool) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
@@ -1193,9 +1195,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=substitute_then_claim,
@@ -1222,13 +1222,12 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                 (backups[0].stat().st_dev, backups[0].stat().st_ino),
             )
             intended_recovery = caught.exception.details["intended_recovery"]
-            self.assertTrue(intended_recovery["retained"])
-            self.assertEqual(intended_recovery["method"], "held_inode_link")
-            recovery_path = Path(intended_recovery["path"])
-            self.assertEqual(recovery_path.read_bytes(), original)
-            self.assertEqual(
-                (intended_recovery["device"], intended_recovery["inode"]),
-                (relocated.stat().st_dev, relocated.stat().st_ino),
+            check_intended_recovery(
+                self,
+                intended_recovery,
+                original=original,
+                relocated=relocated,
+                linked=linked,
             )
             recovery = caught.exception.details["migration_recovery"]
             self.assertFalse(recovery["backup_entry_identity_verified"])
@@ -1241,8 +1240,8 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             )
 
     @unittest.skipUnless(
-        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
-        "requires descriptor-relative no-replace rename",
+        HELD_LINK_AVAILABLE,
+        "only Linux can link a held file, so only there can a link half succeed",
     )
     def test_post_link_failure_reports_link_and_fallback_copy(self) -> None:
         with (
@@ -1290,9 +1289,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     raise OSError("synthetic post-link fsync failure")
                 real_fsync(descriptor)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with (
                 patch(
                     "presets._exclusive_rename_at",
@@ -1376,9 +1373,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=unlink_then_substitute,
@@ -1446,9 +1441,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                         break
                 real_fsync(descriptor)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with (
                 patch("presets.os.fsync", side_effect=record_fsync),
                 patch("builtins.print"),
@@ -1501,9 +1494,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=swap_source_parent,
@@ -1563,9 +1554,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     destination_name,
                 )
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=swap_backup_parent,
@@ -1606,21 +1595,11 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             alias = source.parent / "studio-alias.json"
             os.link(source, alias)
             original_mode = stat.S_IMODE(source.stat().st_mode)
-            reviewed = run_python(
-                "presets.py",
-                "migrate-v1",
-                "studio",
-                "--dry-run",
-                env={"BANANA_HOME": directory},
-            )
-            fingerprint = json.loads(reviewed.stdout)["fingerprint"]
 
-            confirmed = run_python(
+            confirmed = run_approved(
                 "presets.py",
                 "migrate-v1",
                 "studio",
-                "--confirm",
-                fingerprint,
                 env={"BANANA_HOME": directory},
             )
             self.assertEqual(confirmed.returncode, 1)
@@ -1664,9 +1643,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     interrupted = True
                     raise KeyboardInterrupt("interrupt after successful preset claim")
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._exclusive_rename_at",
                 side_effect=rename_then_interrupt,
@@ -1721,9 +1698,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                         raise exception_type("interrupt after preset claim reread")
                     return original_read(descriptor, name=name)
 
-                args = presets.build_parser().parse_args(
-                    ["migrate-v1", "studio", "--confirm", fingerprint]
-                )
+                args = presets.build_parser().parse_args(["migrate-v1", "studio"])
                 with patch(
                     "presets._bounded_preset_descriptor_read",
                     side_effect=interrupt_post_claim,
@@ -1781,9 +1756,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     raise KeyboardInterrupt("interrupt after active preset publication")
                 return original_read(descriptor, name=name)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._bounded_preset_descriptor_read",
                 side_effect=interrupt_active_verification,
@@ -1829,9 +1802,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                     raise KeyboardInterrupt("interrupt with active preset racer")
                 return original_read(descriptor, name=name)
 
-            args = presets.build_parser().parse_args(
-                ["migrate-v1", "studio", "--confirm", fingerprint]
-            )
+            args = presets.build_parser().parse_args(["migrate-v1", "studio"])
             with patch(
                 "presets._bounded_preset_descriptor_read",
                 side_effect=race_then_interrupt,
@@ -1939,7 +1910,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             backup = self.crash_residue_path(home)
             source.rename(backup)
             backup.chmod(0o600)
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
 
             with self.assertRaises(BananaError) as caught:
                 presets.cmd_delete(args)
@@ -1958,7 +1929,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
         ):
             source, _original = self.write_legacy(Path(directory))
             source.unlink()
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
 
             with self.assertRaises(BananaError) as caught:
                 presets.cmd_delete(args)
@@ -1979,7 +1950,7 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             active = presets._serialized_preset(proposal)
             source.write_bytes(active)
             source.chmod(0o600)
-            args = presets.build_parser().parse_args(["delete", "studio", "--confirm"])
+            args = presets.build_parser().parse_args(["delete", "studio"])
 
             presets.cmd_delete(args)
 

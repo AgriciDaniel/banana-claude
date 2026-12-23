@@ -38,6 +38,48 @@ def run_installer(
     )
 
 
+def loadable_skills(home: Path) -> list[str]:
+    """The folders that Claude Code would load as skills, hidden ones included."""
+    skills = home / ".claude" / "skills"
+    return sorted(path.parent.name for path in skills.glob("*/SKILL.md"))
+
+
+def old_copy(home: Path, name: str, version: str = "3.1.0") -> Path:
+    """An old copy as earlier installers left it, inside the skills folder."""
+    folder = home / ".claude" / "skills" / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("old\n", encoding="utf-8")
+    (folder / ".banana-claude-install.json").write_text(
+        json.dumps({"name": "banana-claude", "version": version}), encoding="utf-8"
+    )
+    return folder
+
+
+def run_in_terminal(
+    home: Path, command: list[str], answer: str, **extra: str
+) -> tuple[int, str]:
+    """Run a command with a terminal, type one line, return exit code and screen."""
+    import pty
+
+    environment = {**os.environ, "HOME": str(home), **extra}
+    if not extra:
+        environment.pop("CLAUDE_CODE_CHILD_SESSION", None)
+    master, slave = pty.openpty()
+    try:
+        os.write(master, f"{answer}\n".encode())
+        process = subprocess.Popen(
+            command, cwd=ROOT, env=environment, stdin=slave, stdout=slave, stderr=slave
+        )
+        os.close(slave)
+        screen = b""
+        with contextlib.suppress(OSError):
+            while chunk := os.read(master, 4096):
+                screen += chunk
+        return process.wait(timeout=20), screen.decode()
+    finally:
+        os.close(master)
+
+
 def stage_digest(path: Path) -> str:
     descriptor = os.open(path, installer_lifecycle._directory_flags())
     try:
@@ -240,7 +282,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((skill / "SKILL.md").is_file())
             self.assertFalse((home / ".banana").exists())
             self.assertEqual(
-                json.loads(marker.read_text(encoding="utf-8"))["version"], "3.1.0"
+                json.loads(marker.read_text(encoding="utf-8"))["version"], "4.0.0"
             )
             self.assertTrue(os.access(skill / "scripts" / "generate.py", os.X_OK))
             expected_files = {
@@ -268,12 +310,15 @@ class InstallerTests(unittest.TestCase):
             local_change.write_text("recover me", encoding="utf-8")
             second = run_installer(home)
             self.assertEqual(second.returncode, 0, second.stderr)
-            backups = list((home / ".claude" / "skills").glob("banana.backup-*"))
+            backups = list(
+                (home / ".claude" / "banana-backups").glob("banana.backup-*")
+            )
             self.assertEqual(len(backups), 1)
             self.assertEqual(
                 (backups[0] / "local-change.txt").read_text(encoding="utf-8"),
                 "recover me",
             )
+            self.assertEqual(loadable_skills(home), ["banana"])
 
             private_data = home / ".banana" / "presets" / "keep.json"
             private_data.parent.mkdir(parents=True)
@@ -281,10 +326,125 @@ class InstallerTests(unittest.TestCase):
             removed = run_installer(home, "--uninstall")
             self.assertEqual(removed.returncode, 0, removed.stderr)
             self.assertFalse(skill.exists())
-            recoveries = list((home / ".claude" / "skills").glob("banana.removed-*"))
+            recoveries = list(
+                (home / ".claude" / "banana-backups").glob("banana.removed-*")
+            )
             self.assertEqual(len(recoveries), 1)
             self.assertTrue((recoveries[0] / "SKILL.md").is_file())
+            self.assertEqual(loadable_skills(home), [])
             self.assertTrue(private_data.is_file())
+
+    def test_upgrade_from_3_1_0_replaces_the_old_approval_store(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.assertEqual(run_installer(home).returncode, 0)
+            skill = home / ".claude" / "skills" / "banana"
+            # Turn the fresh install into the file set of 3.1.0.
+            marker = skill / ".banana-claude-install.json"
+            old_marker = json.loads(marker.read_text(encoding="utf-8"))
+            old_marker["version"] = "3.1.0"
+            marker.write_text(json.dumps(old_marker), encoding="utf-8")
+            for name in ("approval_gate.py", "approval_mcp.py", "paid_gate.py"):
+                (skill / "scripts" / name).unlink()
+            (skill / "scripts" / "approval_store.py").write_text("", encoding="utf-8")
+            approvals = home / ".banana" / "approvals.json"
+            approvals.parent.mkdir(mode=0o700)
+            approvals.write_text('{"version": 1, "records": {}}\n', encoding="utf-8")
+            before = (approvals.read_bytes(), approvals.stat().st_mtime_ns)
+
+            upgraded = run_installer(home)
+
+            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+            self.assertEqual(
+                json.loads(marker.read_text(encoding="utf-8"))["version"], "4.0.0"
+            )
+            scripts = {path.name for path in (skill / "scripts").iterdir()}
+            self.assertEqual(scripts, set(installer_lifecycle.REQUIRED_SCRIPT_NAMES))
+            self.assertNotIn("approval_store.py", scripts)
+            backup = next((home / ".claude" / "banana-backups").glob("banana.backup-*"))
+            self.assertTrue((backup / "scripts" / "approval_store.py").is_file())
+            self.assertEqual(loadable_skills(home), ["banana"])
+            self.assertEqual(
+                (approvals.read_bytes(), approvals.stat().st_mtime_ns), before
+            )
+
+    def test_old_copies_in_the_skills_folder_are_named_and_not_moved(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            backup = old_copy(home, "banana.backup-aa")
+            removed = old_copy(home, "banana.removed-bb")
+
+            installed = run_installer(home)
+
+            self.assertEqual(installed.returncode, 0, installed.stderr)
+            for folder in (backup, removed):
+                self.assertIn(str(folder), installed.stdout)
+                self.assertTrue(folder.is_dir())
+            self.assertIn("--move-old-copies", installed.stdout)
+            uninstalled = run_installer(home, "--uninstall")
+            self.assertEqual(uninstalled.returncode, 0, uninstalled.stderr)
+            self.assertIn(str(backup), uninstalled.stdout)
+            self.assertTrue(backup.is_dir())
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX terminal")
+    def test_old_copies_move_only_after_a_typed_yes_in_a_terminal(self) -> None:
+        doctor = ROOT / "skills" / "banana" / "scripts" / "doctor.py"
+        command = [sys.executable, "-B", str(doctor), "--move-old-copies"]
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            backup = old_copy(home, "banana.backup-aa")
+            old_copy(home, "banana.removed-bb")
+            other = old_copy(home, "banana-of-someone-else")
+            before = loadable_skills(home)
+
+            code, screen = run_in_terminal(home, command, "no")
+            self.assertEqual((code, loadable_skills(home)), (3, before), screen)
+            code, screen = run_in_terminal(
+                home, command, "move", CLAUDE_CODE_CHILD_SESSION="1"
+            )
+            self.assertEqual((code, loadable_skills(home)), (3, before), screen)
+
+            # A folder with the same name in the target stays as it is.
+            taken = home / ".claude" / "banana-backups" / backup.name
+            taken.mkdir(parents=True)
+            code, screen = run_in_terminal(home, command, "move")
+            self.assertEqual(code, 0, screen)
+            self.assertEqual(loadable_skills(home), [other.name])
+            self.assertEqual(list(taken.iterdir()), [])
+            moved = home / ".claude" / "banana-backups"
+            self.assertEqual(len(list(moved.glob("*/SKILL.md"))), 2)
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX terminal")
+    def test_installer_offers_the_move_in_a_terminal(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            old_copy(home, "banana.backup-aa")
+            code, screen = run_in_terminal(
+                home, ["bash", str(ROOT / "install.sh")], "move"
+            )
+            self.assertEqual(code, 0, screen)
+            self.assertEqual(loadable_skills(home), ["banana"])
+
+    def test_doctor_names_every_ungated_copy(self) -> None:
+        doctor = ROOT / "skills" / "banana" / "scripts" / "doctor.py"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            folders = [old_copy(home, "banana.backup-aa"), old_copy(home, "banana")]
+            result = subprocess.run(
+                [sys.executable, "-B", str(doctor), "--json"],
+                env={**os.environ, "HOME": str(home)},
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=20,
+            )
+            checks = {
+                item["name"]: item for item in json.loads(result.stdout)["checks"]
+            }
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(checks["old_skill_copies"]["passed"])
+            for folder in folders:
+                self.assertIn(str(folder), checks["old_skill_copies"]["detail"])
 
     def test_installer_never_touches_private_state_tree(self) -> None:
         scenarios = ("banana_symlink", "presets_symlink", "banana_file", "presets_file")
@@ -842,7 +1002,7 @@ class InstallerTests(unittest.TestCase):
             retained_stages = list(root.glob(".banana-stage-*"))
             self.assertEqual(len(retained_stages), 1)
             self.assertTrue((retained_stages[0] / "SKILL.md").is_file())
-            backups = list(root.glob("banana.backup-*"))
+            backups = list((root.parent / "banana-backups").glob("banana.backup-*"))
             self.assertEqual(len(backups), 1)
             self.assertEqual(
                 (backups[0] / "local-change.txt").read_text(encoding="utf-8"),
@@ -923,7 +1083,7 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("complete move receipt was reverified", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertFalse((root / "banana").exists())
-            recoveries = list(root.glob("banana.removed-*"))
+            recoveries = list((root.parent / "banana-backups").glob("banana.removed-*"))
             self.assertEqual(len(recoveries), 1)
             self.assertTrue((recoveries[0] / "SKILL.md").is_file())
 
@@ -1076,7 +1236,9 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertTrue((held / "SKILL.md").is_file())
             self.assertNotIn("Moved the standalone skill", result.stdout)
-            self.assertEqual(list(root.glob("banana.removed-*")), [])
+            self.assertEqual(
+                list((root.parent / "banana-backups").glob("banana.removed-*")), []
+            )
 
     def test_uninstall_discloses_a_racing_dangling_recovery_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1111,7 +1273,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertTrue((skill / "SKILL.md").is_file())
             self.assertIn("inspect the recovery candidate at", result.stderr)
-            retained = list(root.glob("banana.removed-*"))
+            retained = list((root.parent / "banana-backups").glob("banana.removed-*"))
             self.assertEqual(len(retained), 1)
             self.assertTrue(retained[0].is_symlink())
             self.assertEqual(os.readlink(retained[0]), "missing-recovery")

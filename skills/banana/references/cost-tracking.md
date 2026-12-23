@@ -1,60 +1,91 @@
-# Cost planning and private ledger
+# Prices and the private cost ledger
 
-Verified 2026-10-20 against Google's primary documentation (see the claim
-ledger in models.json). Sources:
+Prices checked on 2026-12-22 on Google's
+[pricing page](https://aistudio.google.com/docs/pricing). The scripts read them from
+`models.json`. A price or a catalog date that changes makes older plans invalid.
 
-- pricing: https://ai.google.dev/gemini-api/docs/pricing
-- billing and spend caps: https://ai.google.dev/gemini-api/docs/billing#spend-caps
-- Interactions storage: https://ai.google.dev/gemini-api/docs/interactions-overview
-- retention controls: https://ai.google.dev/gemini-api/docs/zdr
-- Gemini API terms: https://ai.google.dev/gemini-api/terms
+Contents: [Usual price](#usual-price) · [The ceiling](#the-ceiling) ·
+[Search](#search) · [Key, credit, and spend cap](#key-credit-and-spend-cap) ·
+[Storage and retention disclosure](#storage-and-retention-disclosure) ·
+[Provider-success accounting order](#provider-success-accounting-order) ·
+[Ledger commands](#ledger-commands) · [Upgrade a 1.4.1 ledger](#upgrade-a-141-ledger)
 
-Pricing and provider retention are volatile. The checked models.json catalog is
-Banana's executable source for the current plan. Recheck the primary sources
-before a release, procurement decision, or durable budget commitment.
+## Usual price
 
-## Nominal image-output estimates
+US dollars for one picture:
 
-| Model | Size | Standard | Google Batch |
+| Model | 512 | 1K | 2K | 4K | 8K |
+|---|---:|---:|---:|---:|---:|
+| `gemini-nano-banana-3` | | 0.0336 | 0.0504 | 0.113 | 0.3402 |
+| `gemini-nano-banana-2.1` | | 0.0336 | 0.0504 | 0.113 | |
+| `gemini-3.1-flash-lite-image` | | 0.0336 | | | |
+| `gemini-3-pro-image` | | 0.134 | 0.134 | 0.24 | |
+| `gemini-3.1-flash-image` | 0.045 | 0.067 | 0.101 | 0.151 | |
+
+This is the picture alone. Google bills by tokens and adds input text, reference
+images, text output, and thinking, at these rates per million tokens:
+
+| Model | Input | Text and thinking | Picture output |
 |---|---:|---:|---:|
-| gemini-nano-banana-2.1 | 1K | $0.0336 | $0.0168 |
-| gemini-nano-banana-2.1 | 2K | $0.0504 | $0.0252 |
-| gemini-nano-banana-2.1 | 4K | $0.113 | $0.0567 |
-| gemini-3.1-flash-lite-image | 1K | $0.0336 | $0.0168 |
-| gemini-3.1-flash-image (deprecated) | 512 | $0.045 | $0.022 |
-| gemini-3.1-flash-image (deprecated) | 1K | $0.067 | $0.034 |
-| gemini-3.1-flash-image (deprecated) | 2K | $0.101 | $0.050 |
-| gemini-3.1-flash-image (deprecated) | 4K | $0.151 | $0.076 |
-| gemini-3-pro-image | 1K or 2K | $0.134 | $0.067 |
-| gemini-3-pro-image | 4K | $0.24 | $0.12 |
+| `gemini-nano-banana-3` | 1.50 | 7.50 | 30.00 |
+| `gemini-nano-banana-2.1` | 1.50 | 7.50 | 30.00 |
+| `gemini-3.1-flash-lite-image` | 0.25 | 1.50 | 30.00 |
+| `gemini-3-pro-image` | 2.00 | 12.00 | 120.00 |
+| `gemini-3.1-flash-image` | 0.50 | 3.00 | 60.00 |
 
-Google bills image output by tokens. Nano Banana 2.1 output costs $30 per
-million tokens ($15 on Batch), and a 4K image is 3,780 tokens. Thinking tokens
-are billed separately as text output, so a real Nano Banana 2.1 call at the
-default `medium` level usually costs more than the image-output rate alone.
+A real call therefore costs a little more than the usual price, most of all with
+`high` thinking. A plan shows the usual price as `estimated_image_output_usd`, with
+`estimate_basis: nominal_one_output`. It is not a limit on the bill: an answer can
+hold more than one picture, and `output_count_uncertain` says so.
 
-Each Banana plan uses estimate_basis: nominal_one_output. The displayed
-image_output_rate_usd is the current nominal rate for one output at the chosen
-model and size. estimated_image_output_usd is that nominal rate multiplied by
-the planned provider requests.
+Google's Batch API costs half. Banana does not submit Batch jobs, so its users do not
+get that price. `batch.py` only plans rows and estimates them.
 
-This is not a spend cap or final invoice. estimate_is_invoice_cap is false and
-output_count_uncertain is true. A provider response can contain a different
-number of image outputs, and billing applies to actual output. Input text,
-reference images, text output, thinking output, and Google Search queries can
-add charges. Grounding can run more than one provider search query for one user
-request.
+## The ceiling
 
-Configure a project-level monthly spend cap in AI Studio before paid use.
-Google currently labels project caps experimental and documents about ten
-minutes of billing-signal latency, during which overages can occur. Treat the
-provider cap, Banana's exact-plan approval, and the private ledger as three
-different controls; none makes the others redundant.
+`cost_ceiling_usd` is the most that one attempt can cost without Search. It counts the
+model's full output limit at the picture rate, the highest one, plus the full input
+limit. `cost_ceiling_note` says this in the plan. The real cost is normally far below
+it. No setting can lower it: Google's image models do not support an output limit from
+the client.
 
-provider_attempt_count reports paid provider requests, not guaranteed output
-images. A portfolio reports the sum across items, its selected workers, and the
-hard max_concurrency of 3. It contains no more than nine total provider
-attempts and no more than three concurrent attempts.
+A portfolio adds up the ceilings of its items, at most nine attempts.
+
+## Search
+
+Google Search costs $14 per 1,000 queries after 5,000 free ones per month. The free
+ones are shared across Gemini 3 and newer models. One request can run several queries,
+and each is charged. This comes on top of the ceiling. Google stops at 1,500 requests
+per project and day by default.
+
+## Key, credit, and spend cap
+
+- **Key:** use a key made in Google AI Studio. Google refuses old standard keys that
+  have no restriction set.
+- **Credit:** there is no free tier for image models. The project needs billing. A new
+  account usually has to buy prepaid credit first, usually at least $5.
+- **Spend cap:** set a monthly cap for the project on the
+  [Spend page](https://aistudio.google.com/spend) before the first paid call. Google
+  calls it experimental, and about ten minutes of spending can pass before it works.
+- **Errors:** Google does not bill a request that ends in an HTTP error. A timeout or a
+  lost connection has no such promise. Look at the Spend page first. A charge can take
+  up to 24 hours to show there.
+
+The cap, the approval of each plan, and the ledger are three different controls. None
+replaces the others.
+
+## Storage and retention disclosure
+
+- Banana sends `store: false` on every request, on all models, unless the user approved
+  storage.
+- With `store: true`, Google keeps a paid request for 55 days by default. The project
+  owner can choose 7, 14, 28, or 55 days. Banana cannot see that setting, so say the
+  default and do not claim a shorter time.
+- With Search, Google keeps the prompt, context, and output for 30 days. This cannot be
+  turned off.
+
+The plan holds the same facts in `provider_storage_warning`,
+`provider_storage_retention_default_days`, and `search_provider_retention_days`.
 
 ## Provider-success accounting order
 
@@ -104,78 +135,19 @@ request. A provider response that cannot be parsed is a known billable attempt
 with `not_recorded`, because the output count required for the ledger is not
 available.
 
-Current image-model pricing tables show no free API inference tier. A user can
-create an API key, but image calls require a billing-enabled project.
+## Ledger commands
 
-## Storage and retention disclosure
+The scripts are in the scripts folder named in SKILL.md.
 
-The catalog records these provider rules, verified 2026-10-20:
-
-- Banana explicitly sends store: false for one-shot Interactions requests;
-- a stored paid Interactions request defaults to 55 days, with project
-  retention options of 7, 14, 28, or 55 days;
-- Banana cannot inspect the project's configured Interactions retention period;
-- Search-grounded request and response data has mandatory 30-day provider
-  retention, independent of store: false.
-
-When store is true, show provider_storage_retention_default_days,
-provider_storage_retention_options_days,
-provider_storage_setting_inspectable, and provider_storage_warning. Do not
-claim the user's project is set to a shorter option unless they verify it
-outside Banana. When Search is enabled, show
-search_provider_retention_days and search_provider_retention_mandatory.
-
-## Approval disclosure
-
-Before each paid attempt, show:
-
-- the exact compiled prompt, plus stable variant IDs and exact prompts for a
-  portfolio;
-- the normalized visual brief in the compact approval summary, its
-  `brief_sha256`, disclosed source, and whether a supplied brief was required;
-- request fingerprint, approval ID and expiry, catalog date, model, API surface,
-  and endpoint;
-- provider attempt count and output-count uncertainty;
-- image-output rate, nominal estimate basis, nominal total,
-  estimate_is_invoice_cap: false, and excluded charges;
-- ratio, size, destination, MIME type, label, and prompt-recording choice;
-- every reference's non-sensitive disclosure alias, brief-bound authority
-  statement, MIME type, byte count, hash, Banana prompt role, semantic purpose,
-  and subject ID, or the video URL;
-- Search state and retention;
-- storage, continuation, configured-retention visibility, default, options, and
-  warning.
-
-Obtain explicit approval for that exact plan. The approval ID is single-use and
-expires after 30 minutes. A change to a prompt, model, size, grounding, storage,
-references, destination, format, label, or prompt-recording choice needs a new
-plan. Catalog verification date and exact nominal estimate are fingerprint
-inputs, so a catalog or price update invalidates an older plan.
-
-## True Google Batch API
-
-Google Batch is an asynchronous generateContent workflow, normally targeted for
-completion within 24 hours. It offers discounted inference and separate
-batch-oriented limits. Inline jobs suit smaller payloads, while larger jobs use
-JSONL through the Files API.
-
-Banana's batch.py validates a CSV variation plan only. It does not submit a
-Google Batch job. --provider-batch selects discounted estimation but performs
-no provider call. Do not claim the discount was used unless a real Batch job
-was submitted and verified.
-
-## Working-directory-independent ledger commands
-
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" estimate \
-      --model gemini-nano-banana-2.1 --resolution 2K --count 3
-
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" log \
-      --model gemini-nano-banana-2.1 --resolution 2K \
+    cost_tracker.py estimate --model gemini-nano-banana-3 --resolution 2K --count 3
+    cost_tracker.py log --model gemini-nano-banana-3 --resolution 2K \
       --count 1 --label "approved homepage concept"
+    cost_tracker.py today
+    cost_tracker.py summary
+    cost_tracker.py reset
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" today
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" summary
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" reset --confirm
+`reset` empties the ledger. It prints a plan and exits 3. After a person has approved
+the plan, it writes a backup and then resets.
 
 ## Upgrade a 1.4.1 ledger
 
@@ -183,14 +155,14 @@ Version 1.4.1 wrote an unversioned ledger at the same path and stored a short
 raw prompt snippet in each entry. Version 3 fails closed on that format during
 normal logging and reporting. Migrate it explicitly, never by editing in place:
 
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" migrate-v1 --dry-run
-    python3 "$CLAUDE_SKILL_DIR/scripts/cost_tracker.py" migrate-v1 \
-      --confirm FINGERPRINT_FROM_DRY_RUN
+    cost_tracker.py migrate-v1 --dry-run
+    cost_tracker.py migrate-v1
 
 The dry run is read-only. It recognizes only the exact 1.4.1 structure,
 validates its counts and finite non-negative costs, prints no raw prompt, and
 returns a fingerprint bound to both the source bytes and the complete proposed
-schema-1 ledger. Confirmation locks and rereads the ledger, rejects a changed
+schema-1 ledger. The second command prints a plan and exits 3, like `reset`. The
+approved run locks and rereads the ledger, rejects a changed
 fingerprint, creates an exclusive timestamped byte-for-byte backup under
 `$BANANA_HOME/backups`, revalidates the claimed source, and only then installs
 the active ledger if the source path is still free. A concurrent legacy write
@@ -208,7 +180,7 @@ If an uncatchable termination leaves the active ledger absent beside a strictly
 named migration backup, a later load raises
 `cost_migration_recovery_required`; it never reports an empty ledger or selects
 a backup automatically.
-On POSIX, confirmation holds the source and backup parents through
+On POSIX, the approved run holds the source and backup parents through
 descriptor-relative claim, backup permission change, bounded reread, exclusive
 publication, and final verification. It rejects a changed parent identity or a
 multiply linked source before redirected writes or chmod. The backup and

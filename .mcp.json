@@ -3,11 +3,11 @@
     "banana": {
       "command": "python3",
       "args": [
+        "-I",
         "${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/mcp_server.py"
       ],
       "env": {
-        "GEMINI_API_KEY": "${user_config.google_ai_api_key}",
-        "PYTHONUNBUFFERED": "1"
+        "GEMINI_API_KEY": "${user_config.google_ai_api_key}"
       }
     }
   }
