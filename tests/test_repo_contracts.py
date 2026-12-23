@@ -287,6 +287,19 @@ class RepositoryContractTests(unittest.TestCase):
         for part in ("marked as partial is not a verdict", "do not see CLAUDE.md"):
             self.assertIn(part, skill)
 
+    def test_a_stopped_call_is_checked_before_a_retry(self) -> None:
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        self.assertNotIn("its picture is lost", text)
+        for part in (
+            "usually still finishes",
+            "`cost_tracker.py today`",
+            "`earlier_results`",
+            "An empty list proves nothing",
+        ):
+            self.assertIn(part, text)
+
     def test_the_skill_gives_the_full_tool_names_once(self) -> None:
         plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
         servers = json.loads((ROOT / ".mcp.json").read_text("utf-8"))["mcpServers"]

@@ -25,6 +25,11 @@ plan is written to the approval folder described in `SECURITY.md`. A change to
 any field, a reference file, the output folder, the catalog, or a price needs a
 new plan. `key_configured` says whether a Gemini key is there. When it is false,
 the paid call would fail after the approval, so the user sets the key first.
+`earlier_results` names pictures of the same prompt, brief, references, model, and
+size that are already paid and saved in the output folder. When one arrives after the
+approval, the call is refused and a new plan shows it. An empty list is no proof that
+nothing was paid: another folder, a moved file, or a request that was cut off is not
+seen.
 
 Important inputs:
 
@@ -140,8 +145,10 @@ Each call can cost money and sends the prompt and the pictures to Google.
 ## What comes back
 
 * A call that takes more than two minutes goes to the background, and the result
-  comes when it ends. The server may stay silent for 100 minutes, enough for nine
-  slow pictures one after the other
+  comes when it ends. Calls of subagents and in non-interactive runs stay in the
+  foreground. The server may stay silent for 100 minutes, enough for nine requests in
+  a row that wait 10 minutes for Google. The 10 minutes count silence, so an answer
+  that arrives very slowly can take longer
   ([Claude Code](https://code.claude.com/docs/en/mcp#automatic-backgrounding-of-long-tool-calls),
   read on 2026-12-23).
 * One attempt for each picture in the approved plan, with no automatic retry.

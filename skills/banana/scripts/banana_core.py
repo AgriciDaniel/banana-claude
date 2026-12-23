@@ -230,6 +230,11 @@ MAX_VISUAL_BRIEF_BYTES = 1_048_576
 MAX_VISUAL_BRIEF_LIST_ITEMS = 64
 MAX_VISUAL_BRIEF_TEXT_CHARS = 65_536
 MAX_PUBLICATION_RECEIPT_BYTES = 1_024
+# The name that Banana gives a sidecar. The time in it sorts by age.
+SAVED_SIDECAR = re.compile(
+    r"banana_\d{8}T\d{6}_\d{6}Z_[A-Za-z0-9_-]+\.(?:png|jpg|webp)\.json"
+)
+MAX_SIDECARS_READ = 200
 PUBLICATION_CAPABILITY_NAME = ".banana-publication-capability-v1"
 _DESTINATION_IDENTITY_UNCHECKED = object()
 VIDEO_URL_SYNTAX_ERROR = (
@@ -1942,10 +1947,88 @@ def _approval_summary(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def saved_results(plan: dict[str, Any]) -> list[str]:
+    """Names of saved pictures of this request in its output folder, newest first.
+
+    A sidecar is written only after Google answered, so each of them is paid. It
+    holds the prompt, brief, pictures, model, and output settings, but not the
+    thinking level, Search, or a video link.
+    """
+    wanted = {
+        key: plan[key]
+        for key in (
+            "model",
+            "operation",
+            "aspect_ratio",
+            "image_size",
+            "background",
+            "store",
+            "prompt_sha256",
+            "brief_sha256",
+        )
+    }
+    wanted["previous_interaction_id_sha256"] = _provider_identifier_digest(
+        plan["previous_interaction_id"]
+    )
+    pictures = [reference["sha256"] for reference in plan["references"]]
+    folder = Path(plan["output_directory"])
+    try:
+        names = sorted(
+            filter(SAVED_SIDECAR.fullmatch, os.listdir(folder)), reverse=True
+        )
+    except OSError:
+        return []
+    saved = []
+    for name in names[:MAX_SIDECARS_READ]:
+        try:
+            metadata = json.loads(
+                _read_regular_file_bounded(
+                    folder / name,
+                    max_bytes=MAX_VISUAL_BRIEF_BYTES,
+                    unreadable_code="sidecar_unreadable",
+                    oversized_code="sidecar_too_large",
+                    label="Sidecar",
+                )
+            )
+            same = [
+                ref["sha256"] for ref in metadata["references"]
+            ] == pictures and all(
+                metadata.get(key) == value for key, value in wanted.items()
+            )
+        except (BananaError, ValueError, RecursionError, KeyError, TypeError):
+            continue  # Not written by Banana, or damaged. It proves nothing.
+        picture = name.removesuffix(".json")
+        if same and (folder / picture).is_file():
+            saved.append(picture)
+    return saved
+
+
+def earlier_results(plans: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """What this computer can tell about an earlier paid run of the same request."""
+    saved = sorted(
+        {name for plan in plans for name in saved_results(plan)}, reverse=True
+    )
+    if saved:
+        note = (
+            "These pictures of the same prompt, brief, references, model, and size were "
+            "already paid and are saved in the output folder. Show them to the user "
+            "before they approve another payment."
+        )
+    else:
+        note = (
+            "No saved picture of this request was found in the output folder. That is "
+            "no proof that none was paid. After a call that was stopped or gave no "
+            "answer, check `cost_tracker.py today` and https://aistudio.google.com/spend "
+            "before a new approval."
+        )
+    return {"saved": saved, "note": note}
+
+
 def checked_public_plan(plan: dict[str, Any]) -> dict[str, Any]:
     """Check that the output can be published, then return the public plan."""
     preflight_output_publication(plan["output_directory"])
     public = public_plan(plan)
+    public["earlier_results"] = earlier_results([plan])
     public["network_called"] = False
     return {**key_status(), **public}
 

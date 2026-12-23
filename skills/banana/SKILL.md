@@ -171,8 +171,18 @@ possible.
      or run the `run` command from the plan.
    - A picture can take 5 minutes, at 4K and 8K up to 10. After two minutes
      Claude Code moves the tool call to the background and `/tasks` lists it. Tell
-     the user, wait for the result, and do not plan it again. Do not stop it or
-     close the session: a stopped call can still be billed and its picture is lost.
+     the user, wait for the result, and do not plan it again.
+   - A call that the user stops in `/tasks` usually still finishes: you get no
+     answer, but it is billed and the picture is saved. Closing the session can
+     lose a paid picture. Before any new plan after a call without an answer:
+     1. Look in the output folder of the plan for a `banana_*` picture that is
+        newer than the call.
+     2. Run `cost_tracker.py today`. It lists the last paid answers with their time.
+     3. Plan again, and read `earlier_results`. It names every saved picture of the
+        same request, and the permission prompt says ALREADY PAID AND SAVED. Show
+        the picture before you ask for another payment. An empty list proves
+        nothing: a request that was cut off leaves no trace on this computer. Then
+        ask the user to look at https://aistudio.google.com/spend first.
    - Run the `run` command with the longest Bash timeout (600000) or in the
      background.
    - A no, or a refusal by the gate, ends the attempt. Do not look for another

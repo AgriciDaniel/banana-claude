@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 import approval_gate
-from banana_core import PROVIDER_API_HOST, BananaError
+from banana_core import PROVIDER_API_HOST, BananaError, earlier_results
 
 APP = "banana-claude"
 ACTIONS = {
@@ -163,7 +163,19 @@ def _details(
         width, height = first["edit_source_size"]
         shape = f", but the source is {width} x {height}"
     saved_prompt = ", with the prompt text" if first["record_prompt"] else ""
+    # The gate compares these lines again before the call. So a result that arrived
+    # after the approval, for example of a stopped call, refuses the second payment.
+    saved = earlier_results(item["plan"] for item in items)["saved"]
+    already_paid = (
+        [
+            f"ALREADY PAID AND SAVED: {len(saved)} picture"
+            f"{'s' if len(saved) > 1 else ''} of this same request, the newest is {saved[0]}"
+        ]
+        if saved
+        else []
+    )
     lines = [
+        *already_paid,
         f"model: {', '.join(models)}",
         f"size: {first['image_size']}, ratio {first['aspect_ratio']}{shape}, "
         f"{first['output_mime_type']}{background}{thinking}",
@@ -334,7 +346,13 @@ def tool_plan(
 ) -> dict[str, Any]:
     """Return the public plan for the MCP client, with the id of the stored plan."""
     made = make_plan(plan, _project_folder())
-    key_note = f"{public['key_note']} Do that first. " if "key_note" in public else ""
+    first = f"{public['key_note']} Do that first. " if "key_note" in public else ""
+    saved = public["earlier_results"]["saved"]
+    if saved:
+        first += (
+            f"The same request was already paid: show the person {', '.join(saved)} "
+            "and ask if they want to pay again. "
+        )
     return {
         "approval_summary": public["approval_summary"],
         "approval_id": made["plan_id"],
@@ -342,7 +360,7 @@ def tool_plan(
             "summary": made["summary"],
             "expires_in_seconds": made["expires_in_seconds"],
             "next": (
-                f"{key_note}Show the person the plan and the price. Then call "
+                f"{first}Show the person the plan and the price. Then call "
                 f"{paid_tools} with the "
                 "same arguments and this approval_id: Claude Code asks the person. If the "
                 "call is refused because nobody could be asked, the person runs this in "
@@ -369,7 +387,11 @@ def approve_tool_call(plan_id: str, ticket: str | None, plan: dict[str, Any]) ->
             )
         else:
             code = "approval_refused"
-            next_step = "Make a new plan with the plan tool and show it to the person."
+            next_step = (
+                "Make a new plan with the plan tool and show it to the person. If a "
+                "picture of the same request was saved meanwhile, that plan names it "
+                "under earlier_results."
+            )
         raise BananaError(
             code,
             f"{exc}. Nothing was sent. {next_step}",

@@ -135,6 +135,7 @@ visual verdict.
 | Provider success followed by artifact failure | Treat the attempt as potentially billable, inspect retained identities, and reconcile `attempt_sha256` plus `cost_recording_status` before any new approval. `recorded` is proven present, `not_recorded` is proven absent, and `unknown_requires_reconciliation` makes no logged or unlogged claim |
 | Provider 429 or transient 5xx | Report it. It was not billed. Another attempt needs a new plan and approval |
 | Network error or timeout | Say that this attempt may have been billed, and where to check: the [spend page](https://aistudio.google.com/spend) in Google AI Studio. The ledger never has it, because no answer arrived. Then ask before a new plan |
+| A call was stopped, or its answer never came | It may have been paid and saved. Check the output folder and `cost_tracker.py today` before a new plan, then `earlier_results` in that plan, as SKILL.md says |
 | Authentication or billing | Stop and ask the user to correct configuration |
 | Safety or content block (`generation_blocked`) | Pass on the reason. Do not rephrase to get around it, and do not retry by yourself |
 | Grounding attribution missing | Do not present the result as properly grounded until Suggestions, links, and result are displayed together to the initiating user |
