@@ -312,6 +312,13 @@ class RepositoryContractTests(unittest.TestCase):
                 )
                 self.assertEqual(floors, [f"2.1.{max(rows, key=int)}"])
 
+    def test_the_skill_says_where_the_ratio_comes_from(self) -> None:
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        self.assertIn("with a photo and a logo put the photo first", text)
+        self.assertIn("Name the ratio too: without one a continuation is 1:1", text)
+
     def test_a_stopped_call_is_checked_before_a_retry(self) -> None:
         text = " ".join(
             (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()

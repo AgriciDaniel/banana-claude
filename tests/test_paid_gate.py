@@ -40,7 +40,13 @@ import generate
 import mcp_server
 import paid_gate
 import portfolio
-from banana_core import BananaError, api_key_from_env, build_plan, saved_results
+from banana_core import (
+    BananaError,
+    api_key_from_env,
+    build_plan,
+    execute_validated_plan,
+    saved_results,
+)
 from mcp_server import call_tool, handle_message
 
 REFERENCE = {
@@ -795,6 +801,16 @@ class ServerTests(PaidGateTestCase):
             ("web search", {}, {"web_search": True}),
             ("image search", {"web_search": True}, {"image_search": True}),
             (
+                "web search as well",
+                {"image_search": True},
+                {"image_search": True, "web_search": True},
+            ),
+            (
+                "image search as well",
+                {"web_search": True},
+                {"image_search": True, "web_search": True},
+            ),
+            (
                 "video",
                 {"video_url": f"{video}{'a' * 11}"},
                 {"video_url": f"{video}{'b' * 11}"},
@@ -826,9 +842,10 @@ class ServerTests(PaidGateTestCase):
                     path.unlink()
 
     def test_an_older_sidecar_is_only_a_maybe_and_refuses_nothing(self) -> None:
-        arguments = self.cases()["banana_generate"][0]
+        brief = {"visual_brief": visual_brief(reference=False)}
+        arguments = {**self.cases()["banana_generate"][0], **brief}
         with self.person_said_yes():
-            first = self.replan("banana_generate", label="x" * 80)
+            first = self.replan("banana_generate", label="x" * 80, **brief)
             self.call(
                 "banana_generate",
                 {**arguments, "label": "x" * 80, "approval_id": first["approval_id"]},
@@ -844,7 +861,7 @@ class ServerTests(PaidGateTestCase):
         old, picture = json.dumps(metadata), sidecar.with_suffix("").name
         sidecar.write_text(old, "utf-8")
 
-        planned = self.replan("banana_generate")
+        planned = self.replan("banana_generate", **brief)
         self.assertEqual(planned["earlier_results"]["saved"], [])
         self.assertEqual(planned["earlier_results"]["similar"], [picture])
         self.assertIn("may already be paid", planned["earlier_results"]["note"])
@@ -856,16 +873,12 @@ class ServerTests(PaidGateTestCase):
         self.assertNotIn("was already paid", planned["approval"]["next"])
         self.assertIn(picture, planned["approval"]["next"])
         # The old file does say whether Search was on.
-        searched = self.replan(
-            "banana_generate",
-            web_search=True,
-            visual_brief=visual_brief(reference=False),
-        )
+        searched = self.replan("banana_generate", web_search=True, **brief)
         self.assertEqual(searched["earlier_results"]["similar"], [])
 
         # A maybe that comes or goes after the approval changes nothing.
         sidecar.unlink()
-        without = self.replan("banana_generate")
+        without = self.replan("banana_generate", **brief)
         self.assertNotIn("SIMILAR", without["approval"]["summary"])
         with self.person_said_yes():
             for document, present in ((planned, False), (without, True)):
@@ -913,6 +926,52 @@ class ServerTests(PaidGateTestCase):
             visual_brief=arguments["visual_brief"],
         )
         self.assertEqual(len(single["earlier_results"]["saved"]), 1)
+
+    def test_a_saved_picture_counts_only_for_its_own_request(self) -> None:
+        """Each change is alone, with the file that Banana itself saved."""
+        other = self.home / "other.png"
+        other.write_bytes(png(1, 1) + b"another photo")
+        brief = visual_brief(reference=True)
+        base: dict[str, Any] = {
+            "operation": "edit",
+            "prompt": "Change the color",
+            "reference_paths": [{"path": str(self.image), **REFERENCE}],
+            "visual_brief": brief,
+            "aspect_ratio": "1:1",
+            "destination": self.output,
+        }
+        for mime_type, suffix in (("image/jpeg", ".jpg"), ("image/png", ".png")):
+            one = {**base, "mime_type": mime_type}
+            one["visual_brief"] = {
+                **brief,
+                "output": {**brief["output"], "mime_type": mime_type},
+            }
+            self.provider.side_effect = lambda *_a, _mime=mime_type, **_k: FakeResponse(
+                completed_response(mime_type=_mime)
+            )
+            plan = build_plan(**one)
+            result = execute_validated_plan(plan=plan, prompt=plan["prompt"])
+            (name,) = (Path(item["path"]).name for item in result["artifacts"])
+            self.assertTrue(name.endswith(suffix))
+            self.assertEqual(saved_results(plan), ([name], []))
+            details = paid_gate.gate_request(plan)["details"]
+            self.assertTrue(details[0].startswith("ALREADY PAID AND SAVED"), details)
+            changes: dict[str, dict[str, Any]] = {
+                "reference": {"reference_paths": [{"path": str(other), **REFERENCE}]},
+                "brief": {"visual_brief": {**one["visual_brief"], "goal": "Another."}},
+                "store": {"store": True},
+                "background": {"background": "opaque"},
+            }
+            for changed, change in changes.items():
+                with self.subTest(changed=changed, mime_type=mime_type):
+                    self.assertEqual(
+                        saved_results(build_plan(**{**one, **change})), ([], [])
+                    )
+        # Google also sends WebP, and the file keeps its real type.
+        webp = name.replace(".png", ".webp")
+        for old in (name, f"{name}.json"):
+            (self.output / old).rename(self.output / old.replace(".png", ".webp"))
+        self.assertEqual(saved_results(plan), ([webp], []))
 
     def test_a_stopped_call_is_finished_and_the_next_plan_says_so(self) -> None:
         """A stop in /tasks sends a cancel. The server works on and saves."""
@@ -1196,6 +1255,45 @@ class ServerTests(PaidGateTestCase):
                 self.provider.reset_mock()
                 for path in (self.home / "out").glob("banana_*"):
                     path.unlink()
+
+    def test_the_ratio_comes_from_the_picture_after_a_style(self) -> None:
+        style, photo = self.home / "style.png", self.home / "photo.png"
+        style.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "16:9"
+        (given,) = brief["references"]
+        brief["references"] = [{**given, "role": "style"}, given]
+        plan = build_plan(
+            operation="edit",
+            prompt="Change the color",
+            model="gemini-3-pro-image",
+            reference_paths=[
+                {"path": str(style), **REFERENCE, "role": "style"},
+                {"path": str(photo), **REFERENCE},
+            ],
+            visual_brief=brief,
+            destination=self.output,
+        )
+        self.assertIn("reference 2", plan["aspect_ratio_note"])
+        self.assertIn(
+            "shape: ratio 16:9 comes from reference 2 of 2: 'photo.png' (1600 x 900)",
+            paid_gate.gate_request(plan)["details"],
+        )
+
+    def test_the_prompt_says_when_the_source_could_not_be_compared(self) -> None:
+        heic = self.home / "photo.heic"
+        heic.write_bytes(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic")
+        plan = build_plan(
+            operation="edit",
+            prompt="Change the color",
+            reference_paths=[{"path": str(heic), **REFERENCE}],
+            visual_brief=visual_brief(reference=True),
+            aspect_ratio="1:1",
+            destination=self.output,
+        )
+        details = paid_gate.gate_request(plan)["details"]
+        self.assertIn("ratio 1:1, not compared with the source", "\n".join(details))
 
     def test_the_prompt_names_the_picture_that_sets_the_ratio(self) -> None:
         arguments, extra, _ = self.cases()["banana_edit"]
