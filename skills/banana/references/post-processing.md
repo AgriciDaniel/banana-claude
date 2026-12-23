@@ -187,8 +187,12 @@ directory.
 
 ## Provenance warning
 
-Google documents SynthID on generated Gemini images. Some Google Cloud surfaces
-also provide C2PA credentials. Cropping, recompression, format conversion,
+Google documents SynthID on generated Gemini images. It also names C2PA Content
+Credentials for Nano Banana 3
+([Cloud model page](https://docs.cloud.google.com/gemini/platform/models/gemini/nano-banana-3))
+and Lite
+([model page](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite-image)),
+both read on 2026-12-23. Check the file before you say that it has them. Cropping, recompression, format conversion,
 metadata stripping, compositing, and other edits may remove metadata or make a
 C2PA validator report that the asset changed. Preserve the original provider
 output and its Banana metadata sidecar. Deliver a derived file separately and
@@ -274,8 +278,18 @@ First choice: ask for it. Nano Banana 3 returns a PNG with a real alpha channel
 when the plan has `background: "transparent"` and PNG output. Check the alpha
 channel after saving, and look at hair, glass, and soft shadows closely.
 
-Use the steps below for a picture that already exists, or for a model without
-that option.
+**Cut a subject out of a finished picture.** Two ways:
+
+- A paid edit on the default model with `background: "transparent"` and PNG
+  output. Google says that it keeps fine edges such as hair, fur, foliage, and
+  glass ([image guide](https://aistudio.google.com/docs/image-generation#object-segmentation),
+  read on 2026-12-23). It draws the picture again, so compare it with the
+  original. Name the one subject, say that everything else goes, and say where it
+  stays: "Extract only the red espresso machine onto a transparent background. Keep
+  its position, scale, lighting, and edge detail."
+- The free local steps below, for a clear subject on one plain colour.
+
+Tell the user both, with the price of the first.
 
 **Remove a solid background.** The result must be PNG, because JPEG has no alpha
 channel. JPEG compression makes the background slightly uneven, so raise
@@ -303,7 +317,8 @@ banana_render_new_destination "subject-keyed.png" \
     -pix_fmt rgba "__BANANA_RENDER_OUTPUT__"
 ```
 
-For hair, fur, glass, or smoke, use a segmentation or matting tool instead.
+Colour keys fail on hair, fur, glass, and smoke. Use the paid edit above, or a
+separate matting tool.
 
 ## Derived-artifact manifest
 

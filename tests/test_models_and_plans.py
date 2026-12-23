@@ -1341,6 +1341,28 @@ class PlanTests(unittest.TestCase):
             self.assertIn("output.aspect_ratio must be 16:9", caught.exception.message)
             self.assertIn("pass aspect_ratio", caught.exception.message)
 
+    def test_a_cutout_is_an_edit_with_a_transparent_background(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "scene.png"
+            image.write_bytes(png(1600, 900))
+            reference = provider_reference(image)
+            brief = brief_for_references([reference], aspect_ratio="16:9")
+            brief["output"]["mime_type"] = "image/png"
+            plan = build_plan(
+                operation="edit",
+                prompt="Extract only the lamp onto a transparent background.",
+                reference_paths=[reference],
+                visual_brief=brief,
+                background="transparent",
+                mime_type="image/png",
+            )
+        self.assertEqual(plan["model"], load_catalog()["default_model"])
+        sent = plan["provider_response_format"]
+        self.assertEqual(
+            (sent["background"], sent["mime_type"], sent["aspect_ratio"]),
+            ("transparent", "image/png", "16:9"),
+        )
+
     def test_an_edit_takes_the_closest_ratio_of_its_model(self) -> None:
         cases: tuple[tuple[bytes, str, str | None, str, bool], ...] = (
             (png(1080, 1350), "a.png", None, "4:5", False),

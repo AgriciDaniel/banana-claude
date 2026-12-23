@@ -32,8 +32,11 @@ Banana does not route these, and the planner names the default instead:
 - `gemini-3.1-flash-image-preview` and `gemini-3-pro-image-preview` shut down on
   2026-06-25, the Imagen 4 endpoints on 2026-08-17.
 
-Nano Banana 3 can also upscale, split a picture into layers, write layered SVG, and
-edit with a hard mask. This version of Banana does not offer those four.
+Nano Banana 3 also cuts a subject out of a photo onto real transparency. That is an
+edit with `background: "transparent"` and PNG output: see `post-processing.md`.
+
+It can also upscale, split a picture into layers, write layered SVG, and edit with a
+hard mask. This version of Banana does not offer those four.
 
 ## Which model
 
@@ -211,8 +214,8 @@ edit. How long Google keeps stored requests is in `cost-tracking.md`.
 
 ## Rights and provenance
 
-Google says that all generated images carry a SynthID watermark. Do not promise C2PA
-data in every file without checking the file. Converting, cropping, or stripping
+Google says that all generated images carry a SynthID watermark. It names C2PA data
+for Nano Banana 3 and Lite. Do not promise it for a file without checking the file. Converting, cropping, or stripping
 metadata can remove provenance data.
 
 The user needs the rights to every reference and is responsible for lawful use. Do

@@ -129,6 +129,7 @@ visual verdict.
 | Identity drift | Reattach canonical references and narrow the allowed change |
 | Product drift | Restate silhouette, proportions, materials, hardware, label, and logo locks |
 | Text, logo, or data error | Freeze exact copy/data and use ordered `typeset.py` text plus a supplied trusted raster logo/art layer; render a delivery-size PNG or JPEG preview and review it with the SVG |
+| People look like plastic or pasted in | Describe the skin texture (fine lines, pores, freckles), another pose and head angle, and how the light of the scene falls on skin, hair, and eyes |
 | Edit collateral damage | Restart from the original with a change-only instruction |
 | Output publication preflight failure | Confirm `provider_called: false`; match the reported capability receipt, quarantine, or source path, device, and inode before manual recovery, then choose a supported local filesystem. An exact stale receipt may be retained under `.stale-<digest>`. Do not remove a valid retained receipt during normal use |
 | Provider success followed by artifact failure | Treat the attempt as potentially billable, inspect retained identities, and reconcile `attempt_sha256` plus `cost_recording_status` before any new approval. `recorded` is proven present, `not_recorded` is proven absent, and `unknown_requires_reconciliation` makes no logged or unlogged claim |

@@ -252,15 +252,18 @@ they are more useful, not because the other words trigger a hidden penalty.
 
 Write one or two descriptive paragraphs, the way a director briefs a
 photographer or illustrator: the subject and what it is doing, the setting,
-the viewpoint and framing, the light, and the medium. Prefer concrete
+the viewpoint and framing, the light, and the medium. Say in the first sentence
+what the picture is for and who sees it. Only the prompt goes to Google, not the
+goal in the brief, and Google advises to explain the purpose. Prefer concrete
 materials, light behavior, and color over adjectives. For photoreal work,
 camera angle, lens, and depth-of-field language is a legitimate control; for
 illustration, describe the medium, line, and shading instead. Then add a short
 labeled list only for hard constraints.
 
 ```text
-A three-quarter view of a cream ceramic espresso maker on a pale oak counter
-in a quiet kitchen just after sunrise. A narrow stripe of warm dawn light
+The hero picture of a product page for people who buy their first espresso
+maker. A three-quarter view of a cream ceramic espresso maker on a pale oak
+counter in a quiet kitchen just after sunrise. A narrow stripe of warm dawn light
 crosses the front dial and catches a thin curl of steam, while the rest of the
 machine sits in soft, cool shade. Shot as a product photograph with a 50mm lens
 at eye level, shallow depth of field, the background wall falling to a soft
@@ -281,7 +284,10 @@ background, logo, and text] exactly as in reference 1. Change nothing else.
 
 End every edit with that keep clause, and name what must stay. Point at one clear
 target: by position ("the lamp on the left"), by reference number, or by a coloured
-mark in the picture, with a request to remove the mark.
+mark. With a mark, send the clean original as reference 1 and the marked copy as
+reference 2, and say that the mark only shows the place. Then its colour does not get
+into the result ([Google's developer guide](https://aistudio.google.com/learn/nano-banana-3-developer-guide#visual-markup),
+read on 2026-12-23).
 
 Work from the approved master. Branch each variant from it in one or two steps
 instead of a long chain, because quality softens along the chain. Draft at 1K or 2K
@@ -294,11 +300,13 @@ editing the degraded result again.
 ### Continuation turn
 
 With stored continuation, the model already has the prior image and turn.
-Write only the delta, conversationally: "Now move the cup to the right edge
-and make the light warmer." Restate any lock that must not drift, and reattach
-the canonical identity or product references rather than trusting the
-conversation to hold them. Change one variable, or one tightly related group,
-per turn so a regression can be traced to its cause. Without stored
+Write only the delta and one sentence on what stays: "Now move the cup to the
+right edge. Keep the camera, the light, the counter, and the earlier changes
+exactly as they are." Reattach the canonical identity or product references
+rather than trusting the conversation to hold them. Make one change per turn, so
+that a regression can be traced to its cause
+([Google's prompt guide](https://cloud.google.com/blog/products/ai-machine-learning/ultimate-prompting-guide-for-nano-banana),
+read on 2026-12-23). Without stored
 continuation, as on the Lite route, attach the accepted output as reference 1
 and phrase the turn as a change-only edit. Either way, each turn is a new paid
 attempt with its own plan and approval.
@@ -400,7 +408,10 @@ Treat lighting as an independent control. For photography, describe motivated
 source, direction, softness, contrast, color cast, shadow shape, reflections,
 and environmental continuity. Google's guide recommends photography terms for
 realistic images: camera angle, lens, depth of field, and lighting setup are
-legitimate controls when photorealism is the goal.
+legitimate controls when photorealism is the goal. For people who look real, also
+name a film stock, visible pores, natural fabric weave and creases, and how the
+light of the place falls on skin and hair. This is from Google's prompt guide, linked
+above.
 
 For illustration, replace camera specifications with medium, edge treatment,
 line behavior, shading model, texture, palette, and layering. For product work,
