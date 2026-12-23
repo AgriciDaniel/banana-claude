@@ -1067,6 +1067,24 @@ class RepositoryContractTests(unittest.TestCase):
                 for _, block in blocks:
                     self.assertNotIn("${{", block)
 
+    def test_a_pull_request_into_a_release_branch_is_tested(self) -> None:
+        def triggers(name: str) -> str:
+            text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+            return text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+
+        pull_request = '  pull_request:\n    branches: [main, "release/**"]'
+        # A push still counts only on main and on a tag.
+        self.assertEqual(
+            triggers("validate.yml"),
+            f'  push:\n    branches: [main]\n    tags: ["v*"]\n{pull_request}',
+        )
+        self.assertEqual(triggers("risky-changes.yml"), pull_request)
+        # This one may write issues, so no pull request starts it.
+        self.assertEqual(
+            triggers("facts-check.yml"),
+            '  schedule:\n    - cron: "23 6 * * 1"\n  workflow_dispatch:',
+        )
+
     def test_validate_workflow_runs_every_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
         self.assertIn('python-version: ["3.11", "3.14"]', workflow)

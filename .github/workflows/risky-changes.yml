@@ -5,7 +5,7 @@ name: Risky changes
 # data and never checked out or run. The script comes from the base commit.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
 
 permissions:
   contents: read
