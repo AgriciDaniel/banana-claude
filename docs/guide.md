@@ -32,6 +32,23 @@ read on 2026-12-23.
 | 2.1.326 | "Improved how a PreToolUse hook's `updatedInput` is kept when more than one hook answers a tool call" | The ticket travels in `updatedInput` |
 | 2.1.336 | "Fixed a plugin's hooks sometimes being dropped after `/reload-plugins`" | The install steps below end with that command |
 
+### If your Claude Code is older
+
+`plugin.json` states the same version in `engines`. Claude Code 2.1.323 to 2.1.335
+does not install, update, or load Banana ("it needs Claude Code >=2.1.336", in the
+words of 2.1.357), and 2.0.15 to 2.1.75 reject the plugin with `Unrecognized key`.
+Run `claude update`, then the install steps below.
+
+Versions 2.1.76 to 2.1.322 do not check the field and load Banana without a
+warning. A copy in a local folder, for example with `--plugin-dir`, loads outside
+the range too. In both cases compare `claude --version` with the version above
+yourself.
+
+Sources, read on 2026-12-23: the
+[manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference#fields)
+for the field and the versions that reject it, and the changelog of 2.1.323 for the
+check. The local folder is what 2.1.357 did in our test.
+
 ## Install the Claude Code plugin
 
 Add the marketplace, install the plugin, then enable it when you are ready to

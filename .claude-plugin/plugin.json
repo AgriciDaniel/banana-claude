@@ -11,6 +11,9 @@
   "homepage": "https://github.com/AgriciDaniel/banana-claude",
   "repository": "https://github.com/AgriciDaniel/banana-claude",
   "license": "MIT",
+  "engines": {
+    "claude-code": ">=2.1.336"
+  },
   "keywords": [
     "image-generation",
     "ai-art",

@@ -312,6 +312,44 @@ class RepositoryContractTests(unittest.TestCase):
                 )
                 self.assertEqual(floors, [f"2.1.{max(rows, key=int)}"])
 
+    def test_plugin_json_states_a_claude_code_range(self) -> None:
+        """Claude Code checks `engines` from 2.1.323 on. See the guide for sources."""
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        self.assertEqual(list(plugin.get("engines", {})), ["claude-code"])
+        # In an entry the field makes 2.0.15 to 2.1.75 reject the whole marketplace,
+        # and it would also apply to earlier releases, which have no range.
+        market = json.loads(
+            (ROOT / ".claude-plugin/marketplace.json").read_text("utf-8")
+        )
+        for entry in market["plugins"]:
+            self.assertNotIn("engines", entry)
+
+    def test_claude_code_range_and_text_floor_are_the_same_number(self) -> None:
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        stated = plugin.get("engines", {}).get("claude-code", "")
+        for name in ("README.md", "docs/guide.md", ".claude-plugin/plugin.json"):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                floors = re.findall(
+                    r"Claude Code (\d+\.\d+\.\d+)(?:\+| or newer)", text
+                )
+                self.assertEqual(re.findall(r"\d+(?:\.\d+)+", stated), floors)
+
+    def test_claude_code_range_refuses_every_version_without_the_repairs(self) -> None:
+        """`claude plugin validate --strict` also accepts `*` and `>=2.1.0`."""
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        stated = plugin.get("engines", {}).get("claude-code", "")
+        found = re.fullmatch(r">=(\d+)\.(\d+)\.(\d+)", stated)
+        assert found is not None, f"not one plain lower bound: {stated!r}"
+        guide = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
+        repairs = re.findall(r"(?m)^\| (\d+)\.(\d+)\.(\d+) \| \"", guide)
+        self.assertTrue(repairs)
+        for repair in repairs:
+            with self.subTest(repair=".".join(repair)):
+                self.assertGreaterEqual(
+                    tuple(map(int, found.groups())), tuple(map(int, repair))
+                )
+
     def test_the_skill_says_where_the_ratio_comes_from(self) -> None:
         text = " ".join(
             (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
