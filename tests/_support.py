@@ -3,9 +3,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
+import unittest
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -182,3 +184,44 @@ def run_python(
             check=False,
             timeout=20,
         )
+
+
+# Only Linux can give a file that is held open a new name (linkat with
+# AT_EMPTY_PATH). Everywhere else the scripts keep a checked private copy.
+HELD_LINK_AVAILABLE = sys.platform.startswith("linux")
+
+
+def check_intended_recovery(
+    case: unittest.TestCase,
+    recovery: dict[str, Any],
+    *,
+    original: bytes,
+    relocated: Path,
+    linked: bool,
+) -> None:
+    """Check the kept preset: the same file on Linux, else an exact private copy."""
+    case.assertTrue(recovery["retained"])
+    case.assertTrue(recovery["exact_reviewed_bytes"])
+    case.assertTrue(recovery["path_binding_verified"])
+    kept = Path(recovery["path"])
+    case.assertEqual(kept.read_bytes(), original)
+    kept_metadata = kept.stat()
+    kept_identity = (kept_metadata.st_dev, kept_metadata.st_ino)
+    case.assertEqual((recovery["device"], recovery["inode"]), kept_identity)
+    relocated_metadata = relocated.stat()
+    relocated_identity = (relocated_metadata.st_dev, relocated_metadata.st_ino)
+    methods = [entry["method"] for entry in recovery["recovery_entries"]]
+    if linked:
+        case.assertEqual(recovery["method"], "held_inode_link")
+        case.assertEqual(methods, ["held_inode_link"])
+        case.assertEqual(kept_identity, relocated_identity)
+        return
+    case.assertEqual(recovery["method"], "exact_reviewed_bytes_copy")
+    case.assertEqual(methods, ["exact_reviewed_bytes_copy"])
+    case.assertEqual(
+        recovery["held_inode_link_error"]["code"],
+        "preset_migration_recovery_unavailable",
+    )
+    case.assertNotEqual(kept_identity, relocated_identity)
+    case.assertEqual(kept_metadata.st_nlink, 1)
+    case.assertEqual(stat.S_IMODE(kept_metadata.st_mode), 0o600)

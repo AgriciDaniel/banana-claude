@@ -12,7 +12,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests._support import run_python
+from tests._support import (
+    HELD_LINK_AVAILABLE,
+    check_intended_recovery,
+    run_python,
+)
 
 import approval_gate
 import presets
@@ -1142,6 +1146,24 @@ class LegacyPresetMigrationTests(unittest.TestCase):
         "requires descriptor-relative no-replace rename",
     )
     def test_source_substitution_retains_and_reports_intended_identity(self) -> None:
+        self.check_source_substitution(linked=HELD_LINK_AVAILABLE)
+
+    @unittest.skipUnless(
+        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
+        "requires descriptor-relative no-replace rename",
+    )
+    def test_source_substitution_keeps_a_copy_without_a_link(self) -> None:
+        with patch(
+            "presets._link_held_preset_descriptor_at",
+            side_effect=BananaError(
+                "preset_migration_recovery_unavailable",
+                "No link by open file, as on macOS.",
+            ),
+        ) as link:
+            self.check_source_substitution(linked=False)
+        link.assert_called_once()
+
+    def check_source_substitution(self, *, linked: bool) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
@@ -1200,13 +1222,12 @@ class LegacyPresetMigrationTests(unittest.TestCase):
                 (backups[0].stat().st_dev, backups[0].stat().st_ino),
             )
             intended_recovery = caught.exception.details["intended_recovery"]
-            self.assertTrue(intended_recovery["retained"])
-            self.assertEqual(intended_recovery["method"], "held_inode_link")
-            recovery_path = Path(intended_recovery["path"])
-            self.assertEqual(recovery_path.read_bytes(), original)
-            self.assertEqual(
-                (intended_recovery["device"], intended_recovery["inode"]),
-                (relocated.stat().st_dev, relocated.stat().st_ino),
+            check_intended_recovery(
+                self,
+                intended_recovery,
+                original=original,
+                relocated=relocated,
+                linked=linked,
             )
             recovery = caught.exception.details["migration_recovery"]
             self.assertFalse(recovery["backup_entry_identity_verified"])
@@ -1219,8 +1240,8 @@ class LegacyPresetMigrationTests(unittest.TestCase):
             )
 
     @unittest.skipUnless(
-        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
-        "requires descriptor-relative no-replace rename",
+        HELD_LINK_AVAILABLE,
+        "only Linux can link a held file, so only there can a link half succeed",
     )
     def test_post_link_failure_reports_link_and_fallback_copy(self) -> None:
         with (

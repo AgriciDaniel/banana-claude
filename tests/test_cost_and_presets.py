@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests._support import PNG_1X1, run_python
+from tests._support import (
+    HELD_LINK_AVAILABLE,
+    PNG_1X1,
+    check_intended_recovery,
+    run_python,
+)
 
 import approval_gate
 import cost_tracker
@@ -963,6 +968,24 @@ class PresetTests(unittest.TestCase):
         "requires descriptor-relative no-replace rename",
     )
     def test_delete_source_substitution_retains_all_observed_inodes(self) -> None:
+        self.check_delete_source_substitution(linked=HELD_LINK_AVAILABLE)
+
+    @unittest.skipUnless(
+        os.name != "nt" and hasattr(os, "O_DIRECTORY"),
+        "requires descriptor-relative no-replace rename",
+    )
+    def test_delete_source_substitution_keeps_a_copy_without_a_link(self) -> None:
+        with patch(
+            "presets._link_held_preset_descriptor_at",
+            side_effect=BananaError(
+                "preset_migration_recovery_unavailable",
+                "No link by open file, as on macOS.",
+            ),
+        ) as link:
+            self.check_delete_source_substitution(linked=False)
+        link.assert_called_once()
+
+    def check_delete_source_substitution(self, *, linked: bool) -> None:
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.dict(os.environ, {"BANANA_HOME": directory}, clear=False),
@@ -1031,13 +1054,12 @@ class PresetTests(unittest.TestCase):
                 (relocated.stat().st_dev, relocated.stat().st_ino),
             )
             intended_recovery = recovery["intended_recovery"]
-            self.assertTrue(intended_recovery["retained"])
-            self.assertEqual(intended_recovery["method"], "held_inode_link")
-            linked_recovery = Path(intended_recovery["path"])
-            self.assertEqual(linked_recovery.read_bytes(), original)
-            self.assertEqual(
-                (linked_recovery.stat().st_dev, linked_recovery.stat().st_ino),
-                (relocated.stat().st_dev, relocated.stat().st_ino),
+            check_intended_recovery(
+                self,
+                intended_recovery,
+                original=original,
+                relocated=relocated,
+                linked=linked,
             )
 
     @unittest.skipUnless(
