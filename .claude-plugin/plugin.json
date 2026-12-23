@@ -3,7 +3,7 @@
   "displayName": "Banana Claude",
   "version": "4.0.0",
   "defaultEnabled": false,
-  "description": "Brief-led image generation, editing, visual review, and bounded multi-model orchestration with current Google Gemini image models. Requires Claude Code 2.1.295+, Python 3.11+ with python3 on PATH, and Linux, macOS, or WSL for generation.",
+  "description": "Brief-led image generation, editing, visual review, and bounded multi-model orchestration with current Google Gemini image models. Requires Claude Code 2.1.336+, Python 3.11+ with python3 on PATH, and Linux, macOS, or WSL for generation.",
   "author": {
     "name": "AgriciDaniel",
     "url": "https://github.com/AgriciDaniel"

@@ -7,8 +7,8 @@ focused references linked at the end.
 
 ## Requirements
 
-- Claude Code 2.1.295 or newer. Older versions can plan, but show no approval
-  prompt, so paid calls need the terminal command
+- Claude Code 2.1.336 or newer. In older versions the approval prompt can be
+  missing or overridden, so update before you pay for a picture
 - Python 3.11 or newer, available as `python3`
 - A Gemini API key for a billing-enabled Google AI project
 - Linux or macOS for image generation and editing; on Windows, use WSL
@@ -16,6 +16,21 @@ focused references linked at the end.
 Current Gemini image routes do not have a free API inference tier. Review the
 plan and nominal estimate before every paid request. A nominal estimate is not
 an invoice cap.
+
+### Why this Claude Code version
+
+Banana asks you through a hook that shows the plan and adds a one-time ticket to
+the approved call. Each of these versions repaired a part of that. The quotes are
+from [Claude Code's changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+read on 2026-12-23.
+
+| Version | Changelog | Why Banana needs it |
+|---|---|---|
+| 2.1.211 | "Fixed auto mode overriding a PreToolUse hook's `ask` decision for unsandboxed Bash" | The scripts ask through such a hook |
+| 2.1.314 | "Fixed hooks matching Bash not running on shell commands started by the Monitor tool" | The hook also refuses an approval by the agent |
+| 2.1.321 | "Fixed a PreToolUse hook's `ask` being lost when another hook's `defer` finished first and could not be honored" | You may have hooks of other plugins |
+| 2.1.326 | "Improved how a PreToolUse hook's `updatedInput` is kept when more than one hook answers a tool call" | The ticket travels in `updatedInput` |
+| 2.1.336 | "Fixed a plugin's hooks sometimes being dropped after `/reload-plugins`" | The install steps below end with that command |
 
 ## Install the Claude Code plugin
 

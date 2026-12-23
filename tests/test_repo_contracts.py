@@ -287,6 +287,31 @@ class RepositoryContractTests(unittest.TestCase):
         for part in ("marked as partial is not a verdict", "do not see CLAUDE.md"):
             self.assertIn(part, skill)
 
+    def test_one_claude_code_floor_that_its_changelog_supports(self) -> None:
+        """The oldest version is the newest repair that the approval prompt needs."""
+        guide = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
+        reasons = guide.split("### Why this Claude Code version", 1)[-1]
+        reasons = reasons.split("\n## ", 1)[0]
+        rows = re.findall(r'(?m)^\| 2\.1\.(\d+) \| "[^|]+" \| [^|]+ \|$', reasons)
+        self.assertEqual(rows, ["211", "314", "321", "326", "336"])
+        self.assertIn(
+            "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md", reasons
+        )
+        self.assertRegex(reasons, r"read on 20\d\d-\d\d-\d\d")
+        # The changelog and the release notes keep what was true for their version.
+        for name in (
+            "README.md",
+            "docs/guide.md",
+            ".claude-plugin/plugin.json",
+            ".claude-plugin/marketplace.json",
+        ):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                floors = re.findall(
+                    r"Claude Code (\d+\.\d+\.\d+)(?:\+| or newer)", text
+                )
+                self.assertEqual(floors, [f"2.1.{max(rows, key=int)}"])
+
     def test_a_stopped_call_is_checked_before_a_retry(self) -> None:
         text = " ".join(
             (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()

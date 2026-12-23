@@ -24,7 +24,7 @@ output destination, and nominal estimate before any paid request.
 
 ## Start here
 
-Requirements: Claude Code 2.1.295 or newer, Python 3.11 or newer with `python3`
+Requirements: Claude Code 2.1.336 or newer, Python 3.11 or newer with `python3`
 on `PATH`, and a Gemini API key for a billing-enabled Google AI project.
 Image generation and editing run on Linux and macOS. Native Windows is not
 supported yet: a plan stops with `output_exclusive_rename_unavailable` before any
