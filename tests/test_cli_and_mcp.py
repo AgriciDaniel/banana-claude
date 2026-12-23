@@ -25,7 +25,7 @@ from tests._support import (
 )
 
 import mcp_server
-from banana_core import MAX_PROMPT_CHARS, BananaError, load_catalog
+from banana_core import MAX_PROMPT_CHARS, BananaError, build_plan, load_catalog
 from batch import plan_csv
 from doctor import PLUGIN_USER_CONFIG_ENV
 from mcp_server import (
@@ -1276,6 +1276,37 @@ class McpTests(unittest.TestCase):
             # The request that came in is not changed.
             self.assertEqual(reference["path"], "in/photo.png")
             self.assertEqual(layers[0]["path"], "in/photo.png")
+
+    def test_font_files_start_at_the_project_folder_too(self) -> None:
+        text = {"text": "Hi", "x": 0.1, "y": 0.5, "font_size": 0.2}
+        for given in (
+            {**text, "font_file": "fonts/a.woff2"},
+            {"layers": [{**text, "type": "text", "font_file": "fonts/a.woff2"}]},
+        ):
+            with self.subTest(given=given), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory).resolve()
+                (project / "photo.png").write_bytes(PNG_1X1)
+                (project / "fonts").mkdir()
+                font = b"wOF2" + bytes(range(60))
+                (project / "fonts/a.woff2").write_bytes(font)
+                with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project)}):
+                    result = call_tool(
+                        "banana_typeset", {"image": "photo.png", **given}
+                    )
+                payload = json.loads(result["content"][0]["text"])
+                digest = hashlib.sha256(font).hexdigest()
+                self.assertEqual(payload["font_sha256"], digest)
+
+    def test_an_unknown_brief_field_is_not_repeated(self) -> None:
+        private = "synthetic-private-field-never-echo"
+        with self.assertRaises(BananaError) as caught:
+            build_plan(
+                operation="generate",
+                prompt="p",
+                visual_brief={**visual_brief(), private: True},
+            )
+        self.assertNotIn(private, json.dumps(caught.exception.as_dict()))
+        self.assertIn("not known", caught.exception.message)
 
     def test_other_paths_stay_as_they_are(self) -> None:
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/project"}):

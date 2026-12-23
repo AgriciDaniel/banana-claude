@@ -1432,6 +1432,11 @@ class PlanTests(unittest.TestCase):
             (jpeg_header(4032, 3024, 1), "a.jpg", None, "4:3", False),
             (jpeg_header(4032, 3024, 6), "a.jpg", None, "3:4", False),
             (jpeg_header(4032, 3024, 8), "a.jpg", None, "3:4", False),
+            # Cameras and many phones write the other byte order, MM.
+            (jpeg_header(4032, 3024, 1, order=">"), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 3, order=">"), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 6, order=">"), "a.jpg", None, "3:4", False),
+            (jpeg_header(4032, 3024, 8, order=">"), "a.jpg", None, "3:4", False),
         )
         with tempfile.TemporaryDirectory() as directory:
             for data, name, model, ratio, differs in cases:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import itertools
 import json
@@ -39,7 +40,7 @@ import generate
 import mcp_server
 import paid_gate
 import portfolio
-from banana_core import BananaError, api_key_from_env, build_plan
+from banana_core import BananaError, api_key_from_env, build_plan, saved_results
 from mcp_server import call_tool, handle_message
 
 REFERENCE = {
@@ -720,6 +721,42 @@ class ServerTests(PaidGateTestCase):
         picture.unlink()
         self.assertEqual(saved(), [])
 
+    def test_every_part_of_the_request_is_compared(self) -> None:
+        """Only the prompt, or only the continued picture, can be another one."""
+        self.output.mkdir()
+
+        def plan(prompt: str, previous: str) -> dict[str, Any]:
+            return build_plan(
+                operation="continue",
+                prompt=prompt,
+                previous_interaction_id=previous,
+                store=True,
+                visual_brief=visual_brief(reference=False),
+                destination=self.output,
+            )
+
+        def save(day: str, request: dict[str, Any]) -> str:
+            name = f"banana_202612{day}T120000_000000Z_image.jpg"
+            previous = request["previous_interaction_id"]
+            metadata = {
+                **{key: value for key, value in request.items() if key != "prompt"},
+                "previous_interaction_id_sha256": hashlib.sha256(
+                    previous.encode()
+                ).hexdigest(),
+            }
+            (self.output / name).write_bytes(b"picture")
+            (self.output / f"{name}.json").write_text(json.dumps(metadata), "utf-8")
+            return name
+
+        one = plan("Move the cup", "picture-1")
+        old, new = save("01", one), save("02", one)
+        self.assertEqual(saved_results(one), [new, old])
+        self.assertEqual(saved_results(plan("Move the lamp", "picture-1")), [])
+        self.assertEqual(saved_results(plan("Move the cup", "picture-2")), [])
+        # A full folder is read from the newest file on.
+        with mock.patch("banana_core.MAX_SIDECARS_READ", 1):
+            self.assertEqual(saved_results(one), [new])
+
     def test_a_stopped_call_is_finished_and_the_next_plan_says_so(self) -> None:
         """A stop in /tasks sends a cancel. The server works on and saves."""
         arguments, extra, _ = self.cases()["banana_generate"]
@@ -949,6 +986,34 @@ class ServerTests(PaidGateTestCase):
             if "approval_mcp.py" in hook["command"]
         ]
         self.assertEqual(shell, [f"{s}(*approval_mcp*)" for s in shells.split("|")])
+
+    def test_relative_paths_reach_the_paid_call_as_they_were_approved(self) -> None:
+        """The plan alone is not enough: the paid call resolves them once more."""
+        for tool, (arguments, extra, attempts) in self.cases().items():
+            with self.subTest(tool=tool):
+                arguments["output_dir"] = "out"
+                if "references" in arguments:
+                    arguments["references"][0]["path"] = self.image.name
+                with mock.patch.dict(
+                    os.environ, {"CLAUDE_PROJECT_DIR": str(self.home)}
+                ):
+                    planned = call_tool(PAID_TOOLS[tool], {**arguments, **extra})
+                    document = json.loads(planned["content"][0]["text"])
+                    with self.person_said_yes():
+                        result = self.call(
+                            tool, {**arguments, "approval_id": document["approval_id"]}
+                        )
+                self.assertFalse(result["isError"], result)
+                saved = [
+                    path
+                    for path in (self.home / "out").glob("banana_*")
+                    if path.suffix != ".json"
+                ]
+                self.assertEqual(len(saved), attempts)
+                self.assertEqual(self.provider.call_count, attempts)
+                self.provider.reset_mock()
+                for path in (self.home / "out").glob("banana_*"):
+                    path.unlink()
 
     def test_the_prompt_names_the_picture_that_sets_the_ratio(self) -> None:
         arguments, extra, _ = self.cases()["banana_edit"]

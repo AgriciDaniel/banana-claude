@@ -51,12 +51,20 @@ def png(width: int, height: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + b"".join(parts)
 
 
-def jpeg_header(width: int, height: int, orientation: int | None = None) -> bytes:
-    """The start of a JPEG, as a phone writes it: EXIF first, then the frame."""
+def jpeg_header(
+    width: int, height: int, orientation: int | None = None, *, order: str = "<"
+) -> bytes:
+    """The start of a JPEG, as a phone writes it: EXIF first, then the frame.
+
+    `order` is "<" for EXIF with the byte order II and ">" for MM.
+    """
     exif = b""
     if orientation:
-        entry = struct.pack("<HHIHH", 0x0112, 3, 1, orientation, 0)
-        tiff = b"II*\0" + struct.pack("<IH", 8, 1) + entry + b"\0" * 4
+        # Another field first, so that the reader has to look for the right one.
+        entries = struct.pack(f"{order}HHIHH", 0x0100, 3, 1, 5, 0)
+        entries += struct.pack(f"{order}HHIHH", 0x0112, 3, 1, orientation, 0)
+        mark = b"II" if order == "<" else b"MM"
+        tiff = mark + struct.pack(f"{order}HIH", 42, 8, 2) + entries + b"\0" * 4
         exif = b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff
     frame = struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\1\x11\0"
     return b"\xff\xd8" + exif + b"\xff\xc0" + frame + b"\xff\xd9"

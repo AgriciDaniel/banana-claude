@@ -2691,6 +2691,23 @@ class ResponseTests(unittest.TestCase):
             preflight.assert_not_called()
             self.assertEqual(calls, [])
 
+    def test_the_words_of_the_model_reach_the_user_of_a_paid_call(self) -> None:
+        response = completed_response(count=0)
+        with tempfile.TemporaryDirectory() as directory:
+            plan = build_plan(
+                operation="generate", prompt="A mug", destination=directory
+            )
+            with self.assertRaises(BananaError) as caught:
+                execute_validated_plan(
+                    plan=plan,
+                    prompt="A mug",
+                    api_key=AUTH_VALUE,
+                    opener=lambda *_a, **_k: FakeResponse(response),
+                )
+        details = caught.exception.details
+        self.assertEqual(details["model_text"], "Generated response text")
+        self.assertTrue(details["billable_attempt"])
+
     def test_unusable_provider_response_discloses_unlogged_billable_attempt(
         self,
     ) -> None:

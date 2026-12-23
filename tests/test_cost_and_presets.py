@@ -631,13 +631,18 @@ class TodayTests(unittest.TestCase):
                 cost_tracker.record_generation(
                     model="gemini-nano-banana-3", resolution="1K", label=f"mug-{number}"
                 )
+            ledger = cost_tracker.load_ledger()
+            ledger["entries"][-1]["ts"] = "2026-01-02T03:04:05+00:00"
             out = io.StringIO()
-            with redirect_stdout(out):
+            with (
+                patch.object(cost_tracker, "load_ledger", return_value=ledger),
+                redirect_stdout(out),
+            ):
                 cost_tracker.cmd_today(argparse.Namespace())
         lines = out.getvalue().splitlines()
         self.assertIn("7 images", lines[0])
         self.assertEqual(len(lines), 6)
-        for line, number in zip(lines[1:], range(2, 7), strict=True):
+        for line, number in zip(lines[1:], range(1, 6), strict=True):
             self.assertRegex(line, r"^  \d\d:\d\d UTC: 1 x 1K, gemini-nano-banana-3, ")
             self.assertTrue(line.endswith(f"mug-{number}"))
 
