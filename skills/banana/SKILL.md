@@ -118,7 +118,9 @@ COPY, or EDIT DELTA lines only for hard limits, and a safe-area line when the
 layout needs one. Ratio and size are parameters, so keep them out of the
 prompt. Keep the user's own useful words. For an edit, state the change, the
 target, how it blends in, and what stays untouched. Leave the ratio out unless
-the user wants another shape: the edit then keeps the shape of its source. If
+the user wants another shape: the edit then keeps the shape of its source. The
+source is the first reference that is not a style, so with a photo and a logo put
+the photo first. If
 repeated edits damage the picture, start again from the original.
 
 ## Choose the model
@@ -197,7 +199,7 @@ Use `store: true` only when the user wants to continue later and has accepted
 how long Google keeps the data; the plan states it. Plan with
 `operation: continue` and the returned `previous_interaction_id`
 (`--previous-interaction-id` in generate.py), the same storage choice, and the
-full settings. Write only the change, repeat the locks, and attach important
+full settings. Name the ratio too: without one a continuation is 1:1. Write only the change, repeat the locks, and attach important
 references again. Continuation helps consistency and does not guarantee it.
 
 ### Compare models or prompts

@@ -950,6 +950,29 @@ class ServerTests(PaidGateTestCase):
         ]
         self.assertEqual(shell, [f"{s}(*approval_mcp*)" for s in shells.split("|")])
 
+    def test_the_prompt_names_the_picture_that_sets_the_ratio(self) -> None:
+        arguments, extra, _ = self.cases()["banana_edit"]
+        logo, photo = self.home / "logo.png", self.home / "photo.png"
+        logo.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        (reference,) = arguments["references"]
+        arguments["references"] = [
+            {**reference, "path": str(logo)},
+            {**reference, "path": str(photo)},
+        ]
+        brief = arguments["visual_brief"]
+        brief["references"] = brief["references"] * 2
+        planned = call_tool("banana_plan", {**arguments, **extra})
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertIn(
+            "ratio 1:1 comes from reference 1 of 2: 'logo.png' (500 x 500)", summary
+        )
+        planned = call_tool(
+            "banana_plan", {**arguments, **extra, "aspect_ratio": "1:1"}
+        )
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertNotIn("comes from", summary)
+
     def test_every_file_that_a_hook_starts_is_there(self) -> None:
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]
         commands = [

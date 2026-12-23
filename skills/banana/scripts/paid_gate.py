@@ -159,9 +159,22 @@ def _details(
     )
     background = "" if first["background"] == "auto" else f", {first['background']}"
     shape = ""
-    if first["aspect_ratio_note"]:
-        width, height = first["edit_source_size"]
-        shape = f", but the source is {width} x {height}"
+    ratio_line = []
+    source = first["edit_source"]
+    if source and not source["size"]:
+        shape = ", not compared with the source"
+    elif source:
+        size = "{} x {}".format(*source["size"])
+        if not source["fits"]:
+            shape = f", but the source is {size}"
+        if source["sets_the_ratio"] and len(first["references"]) > 1:
+            # The file name, because the alias comes from the model.
+            file = Path(first["references"][source["reference"] - 1]["path"]).name
+            ratio_line = [
+                f"shape: ratio {first['aspect_ratio']} comes from reference "
+                f"{source['reference']} of {len(first['references'])}: "
+                f"{_quoted(file[:80])} ({size})"
+            ]
     saved_prompt = ", with the prompt text" if first["record_prompt"] else ""
     # The gate compares these lines again before the call. So a result that arrived
     # after the approval, for example of a stopped call, refuses the second payment.
@@ -179,6 +192,7 @@ def _details(
         f"model: {', '.join(models)}",
         f"size: {first['image_size']}, ratio {first['aspect_ratio']}{shape}, "
         f"{first['output_mime_type']}{background}{thinking}",
+        *ratio_line,
         f"saves to{saved_prompt}: {first['output_directory']}",
         *(f"{name}: {text}" for name, text in prompts.items()),
     ]

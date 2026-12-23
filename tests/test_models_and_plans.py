@@ -1460,6 +1460,68 @@ class PlanTests(unittest.TestCase):
             )
             self.assertEqual(plan["aspect_ratio"], "9:16")
 
+    def two_picture_edit(
+        self, directory: str, brief_ratio: str, **request: Any
+    ) -> dict[str, Any]:
+        """Put a square logo on a wide photo, with the logo named first."""
+        logo, photo = Path(directory) / "logo.png", Path(directory) / "photo.png"
+        logo.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        references = [
+            {**provider_reference(logo), "disclosure_alias": "our logo"},
+            {**provider_reference(photo), "disclosure_alias": "shop photo"},
+        ]
+        return build_plan(
+            operation="edit",
+            prompt="put the logo on the wall",
+            reference_paths=references,
+            visual_brief=brief_for_references(references, aspect_ratio=brief_ratio),
+            **request,
+        )
+
+    def test_a_plan_of_several_pictures_names_the_one_that_sets_the_ratio(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            plan = self.two_picture_edit(directory, "1:1")
+            self.assertEqual(plan["aspect_ratio"], "1:1")
+            for note in (
+                plan["aspect_ratio_note"],
+                public_plan(plan)["approval_summary"]["aspect_ratio_note"],
+            ):
+                for part in ("1:1", "reference 1", "our logo", "500 x 500"):
+                    self.assertIn(part, note)
+            # A ratio that the user named comes from no picture.
+            wide = self.two_picture_edit(directory, "16:9", aspect_ratio="16:9")
+            self.assertNotIn("comes from", wide["aspect_ratio_note"])
+            self.assertIn("reference 1 (our logo)", wide["aspect_ratio_note"])
+
+    def test_a_named_ratio_for_an_unreadable_source_says_it_was_not_compared(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "a.heic"
+            image.write_bytes(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic")
+            plan = self.edit_plan(image, "3:4", aspect_ratio="3:4")
+            self.assertIn("could not be compared", plan["aspect_ratio_note"])
+
+    def test_only_an_edit_is_told_that_its_source_sets_the_ratio(self) -> None:
+        for request in (
+            {"operation": "generate"},
+            {
+                "operation": "continue",
+                "previous_interaction_id": "previous-1",
+                "store": True,
+            },
+        ):
+            with self.assertRaises(BananaError) as caught:
+                build_plan(
+                    prompt="A mug",
+                    visual_brief=supplied_visual_brief(aspect_ratio="16:9"),
+                    **request,
+                )
+            self.assertEqual(caught.exception.code, "visual_brief_mismatch")
+            self.assertNotIn("shape of its source", caught.exception.message)
+            self.assertIn("pass aspect_ratio", caught.exception.message)
+
     def test_only_an_edit_takes_the_shape_of_a_reference(self) -> None:
         self.assertEqual(
             build_plan(operation="generate", prompt="A mug")["aspect_ratio"], "1:1"

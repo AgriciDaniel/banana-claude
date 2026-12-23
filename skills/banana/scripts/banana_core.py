@@ -743,10 +743,9 @@ def _ratio_distance(size: tuple[int, int], ratio: str) -> float:
     return abs(math.log(size[0] * height / (size[1] * width)))
 
 
-def _edit_source_size(references: list[dict[str, Any]]) -> tuple[int, int] | None:
-    """The size of the picture that is edited: the first that is not a style."""
-    source = next((r for r in references if r["role"] != "style"), references[0])
-    return cast("tuple[int, int] | None", source["shown_size"])
+def _edit_source(references: list[dict[str, Any]]) -> int:
+    """The position of the picture that is edited: the first that is not a style."""
+    return next((i for i, r in enumerate(references) if r["role"] != "style"), 0)
 
 
 def _reference_input(value: str | Path | dict[str, Any]) -> dict[str, Any]:
@@ -1408,8 +1407,8 @@ def validate_visual_brief(
             "The visual brief does not match the resolved settings of the request: "
             f"{'; '.join(differences)}. Correct the brief or the request."
             + (
-                " An edit without aspect_ratio takes the shape of its source: pass "
-                "aspect_ratio when the user wants the shape in the brief."
+                " The brief does not set the ratio: pass aspect_ratio when the user "
+                "wants the shape in the brief."
                 if normalized["output"]["aspect_ratio"] != aspect_ratio
                 else ""
             ),
@@ -1492,24 +1491,49 @@ def build_plan(
     size = normalize_image_size(image_size, info)
     ratio = "1:1" if aspect_ratio is None else validate_aspect_ratio(aspect_ratio, info)
     references = validate_references(reference_paths, info["reference_limits"])
-    source_size = (
-        _edit_source_size(references) if operation == "edit" and references else None
-    )
-    if aspect_ratio is None and operation == "edit" and references:
-        if source_size is None:
-            raise BananaError(
-                "aspect_ratio_required",
-                "The width and height of the source picture could not be read, as with "
-                "every HEIC file. Give the aspect_ratio of the edit, for example 3:4 "
-                "for an upright phone photo.",
-            )
-        ratio = min(info["aspect_ratios"], key=partial(_ratio_distance, source_size))
+    edit_source: dict[str, Any] | None = None
     aspect_ratio_note = None
-    if source_size is not None and _ratio_distance(source_size, ratio) > 0.03:
-        aspect_ratio_note = (
-            f"The source is {source_size[0]} x {source_size[1]} and the result is "
-            f"{ratio}, so parts of the picture are cut off, added, or squeezed."
-        )
+    if operation == "edit" and references:
+        position = _edit_source(references)
+        source_size = references[position]["shown_size"]
+        if aspect_ratio is None:
+            if source_size is None:
+                raise BananaError(
+                    "aspect_ratio_required",
+                    "The width and height of the source picture could not be read, as "
+                    "with every HEIC file. Give the aspect_ratio of the edit, for "
+                    "example 3:4 for an upright phone photo.",
+                )
+            ratio = min(
+                info["aspect_ratios"], key=partial(_ratio_distance, source_size)
+            )
+        several = len(references) > 1
+        edit_source = {
+            "reference": position + 1,
+            "size": list(source_size) if source_size else None,
+            "sets_the_ratio": aspect_ratio is None,
+            "fits": source_size and _ratio_distance(source_size, ratio) <= 0.03,
+        }
+        name = "The source"
+        if several:
+            alias = references[position]["disclosure_alias"]
+            name += f", reference {position + 1} ({alias}),"
+        if source_size is None:
+            aspect_ratio_note = (
+                f"{name} could not be compared with the ratio {ratio}, because its "
+                "width and height cannot be read."
+            )
+        else:
+            size_text = f"{name} is {source_size[0]} x {source_size[1]}"
+            notes = []
+            if several and aspect_ratio is None:
+                notes.append(f"{size_text}, and the ratio {ratio} comes from it.")
+            if not edit_source["fits"]:
+                notes.append(
+                    f"{size_text} and the result is {ratio}, so parts of the picture "
+                    "are cut off, added, or squeezed."
+                )
+            aspect_ratio_note = " ".join(notes) or None
     checked_video_url = validate_video_url(video_url, info)
     video_url_status_disclosure = (
         {
@@ -1807,7 +1831,7 @@ def build_plan(
         "catalog_verified_on": catalog.get("verified_on"),
         "aspect_ratio": ratio,
         "aspect_ratio_note": aspect_ratio_note,
-        "edit_source_size": list(source_size) if source_size else None,
+        "edit_source": edit_source,
         "image_size": size,
         "image_count": image_count,
         "reference_count": len(references),
