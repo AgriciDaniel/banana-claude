@@ -54,6 +54,11 @@ Pro and Lite take ten: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`,
 `16:9`, `21:9`. Google's Lite page says 14 but lists these ten, so Banana allows
 the ten.
 
+An edit without a ratio takes the one of its model that is closest to the source
+picture. Google does the same with the size of the input when a request names no
+ratio ([image guide](https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size),
+read on 2026-12-23). Banana always names the ratio, so that the plan shows it.
+
 `auto` means 1K. In a portfolio it means the common 1K size, so that size does not
 affect the comparison. `0.5K` is accepted as another name for `512`.
 

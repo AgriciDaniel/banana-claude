@@ -26,6 +26,7 @@ from tests._support import (
     SCRIPTS,
     FakeResponse,
     completed_response,
+    png,
     private_gate,
     run_python,
     temporary_banana_home,
@@ -168,6 +169,25 @@ class ScriptTests(PaidGateTestCase):
                 code = exc.code
         document = json.loads(out.getvalue()) if out.getvalue() else {}
         return code, document, err.getvalue()
+
+    def test_the_edit_script_keeps_the_shape_of_the_source(self) -> None:
+        self.image.write_bytes(png(900, 1600))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "9:16"
+        self.edit_brief.write_text(json.dumps(brief), "utf-8")
+        main, arguments, _ = self.cases()["edit.py"]
+        code, planned, stderr = self.run_main("edit.py", main, arguments)
+        self.assertEqual(code, 3, stderr)
+        self.assertEqual(planned["plan"]["aspect_ratio"], "9:16")
+        with self.person_said_yes():
+            code, _, stderr = self.run_main(
+                "edit.py",
+                main,
+                [*arguments, "--plan", planned["approval"]["plan_id"]],
+            )
+        self.assertEqual(code, 0, stderr)
+        sent = json.loads(self.provider.call_args.args[0].data)
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "9:16")
 
     def test_without_a_yes_every_script_only_plans(self) -> None:
         for script, (main, arguments, count) in self.cases().items():
@@ -530,6 +550,47 @@ class ServerTests(PaidGateTestCase):
         self.assertIn(tool, document["approval"]["next"])
         self.assertIn(" approve ", document["approval"]["next"])
         return {**arguments, "approval_id": document["approval_id"]}
+
+    def test_an_edit_pays_for_the_shape_that_the_person_approved(self) -> None:
+        self.image.write_bytes(png(1600, 900))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "16:9"
+        arguments, extra, _ = self.cases()["banana_edit"]
+        arguments["visual_brief"] = brief
+        planned = call_tool("banana_plan", {**arguments, **extra})
+        document = json.loads(planned["content"][0]["text"])
+        self.assertIn("ratio 16:9", document["approval"]["summary"])
+        self.assertIn("usual price $0.0336", document["approval"]["summary"])
+        approved = {**arguments, "approval_id": document["approval_id"]}
+
+        # The same file name with another shape is not what was approved.
+        self.image.write_bytes(png(900, 1600))
+        with self.person_said_yes():
+            refused = self.error(self.call("banana_edit", approved))
+        self.assertEqual(refused["code"], "visual_brief_mismatch")
+        self.image.write_bytes(png(1600, 901))
+        with self.person_said_yes():
+            refused = self.error(self.call("banana_edit", approved))
+        self.assertEqual(refused["code"], "approval_refused")
+        self.provider.assert_not_called()
+
+        self.image.write_bytes(png(1600, 900))
+        with self.person_said_yes():
+            result = self.call("banana_edit", approved)
+        self.assertFalse(result["isError"], result)
+        self.provider.assert_called_once()
+        sent = json.loads(self.provider.call_args.args[0].data)
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(sent["response_format"]["image_size"], "1K")
+
+    def test_the_prompt_says_when_an_edit_changes_the_shape(self) -> None:
+        self.image.write_bytes(png(1600, 900))
+        arguments, extra, _ = self.cases()["banana_edit"]
+        planned = call_tool(
+            "banana_plan", {**arguments, **extra, "aspect_ratio": "1:1"}
+        )
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertIn("ratio 1:1, but the source is 1600 x 900", summary)
 
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         response = handle_message(

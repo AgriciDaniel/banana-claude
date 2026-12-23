@@ -73,7 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt", required=True, help="Exact edit delta and preservation instructions"
     )
     parser.add_argument("--model", help="Model ID, the catalog default if left out")
-    parser.add_argument("--aspect-ratio", default="1:1")
+    parser.add_argument(
+        "--aspect-ratio",
+        help="Left out, the edit takes the ratio closest to its source",
+    )
     parser.add_argument("--resolution", default="auto")
     parser.add_argument("--thinking", choices=["minimal", "medium", "high"])
     parser.add_argument("--web-search", action="store_true")

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from tests._support import PNG_1X1
+from tests._support import PNG_1X1, jpeg_header, png
 
 from banana_core import (
     CATALOG_PATH,
@@ -1294,6 +1294,121 @@ class PlanTests(unittest.TestCase):
             visual_brief=supplied_visual_brief(),
         )
         self.assertTrue(plan["store"])
+
+    def edit_plan(self, image: Path, brief_ratio: str, **request: Any) -> Any:
+        reference = provider_reference(image)
+        return build_plan(
+            operation="edit",
+            prompt="change only the sky",
+            reference_paths=[reference],
+            visual_brief=brief_for_references([reference], aspect_ratio=brief_ratio),
+            **request,
+        )
+
+    def test_an_edit_without_a_ratio_keeps_the_shape_of_its_source(self) -> None:
+        """Before, the same request came back square: 1:1 was the fixed default."""
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "wide.png"
+            image.write_bytes(png(1600, 900))
+            new = self.edit_plan(image, "16:9")
+            old = self.edit_plan(image, "1:1", aspect_ratio="1:1")
+            self.assertEqual(
+                (old["aspect_ratio"], new["aspect_ratio"]), ("1:1", "16:9")
+            )
+            for plan in (old, new):
+                payload = build_interaction_payload("change only the sky", plan)
+                ratio = plan["aspect_ratio"]
+                self.assertEqual(payload["response_format"]["aspect_ratio"], ratio)
+                self.assertEqual(plan["visual_brief"]["output"]["aspect_ratio"], ratio)
+                public = public_plan(plan)
+                self.assertEqual(public["approval_summary"]["aspect_ratio"], ratio)
+            # Another shape is another plan, at the same size and price.
+            self.assertNotEqual(old["request_fingerprint"], new["request_fingerprint"])
+            for field in (
+                "image_size",
+                "estimated_image_output_usd",
+                "cost_ceiling_usd",
+            ):
+                self.assertEqual(old[field], new[field])
+            self.assertIsNone(new["aspect_ratio_note"])
+            self.assertIn("1600 x 900", old["aspect_ratio_note"])
+            self.assertIn("1:1", old["aspect_ratio_note"])
+            # A ratio that is written out gives the very same plan.
+            named = self.edit_plan(image, "16:9", aspect_ratio="16:9")
+            self.assertEqual(named["request_fingerprint"], new["request_fingerprint"])
+            with self.assertRaises(BananaError) as caught:
+                self.edit_plan(image, "1:1")
+            self.assertIn("output.aspect_ratio must be 16:9", caught.exception.message)
+            self.assertIn("pass aspect_ratio", caught.exception.message)
+
+    def test_an_edit_takes_the_closest_ratio_of_its_model(self) -> None:
+        cases: tuple[tuple[bytes, str, str | None, str, bool], ...] = (
+            (png(1080, 1350), "a.png", None, "4:5", False),
+            (png(240, 100), "a.png", None, "21:9", False),
+            (png(300, 100), "a.png", None, "21:9", True),
+            (png(400, 100), "a.png", None, "4:1", False),
+            (png(400, 100), "a.png", "gemini-3-pro-image", "21:9", True),
+            (png(1, 1), "a.png", None, "1:1", False),
+            (jpeg_header(4032, 3024), "a.jpg", None, "4:3", False),
+            # A phone stores an upright photo lying down and says so in EXIF.
+            (jpeg_header(4032, 3024, 1), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 6), "a.jpg", None, "3:4", False),
+            (jpeg_header(4032, 3024, 8), "a.jpg", None, "3:4", False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data, name, model, ratio, differs in cases:
+                with self.subTest(name=name, ratio=ratio, model=model):
+                    image = Path(directory) / name
+                    image.write_bytes(data)
+                    plan = self.edit_plan(image, ratio, model=model)
+                    self.assertEqual(plan["aspect_ratio"], ratio)
+                    self.assertEqual(plan["aspect_ratio_note"] is not None, differs)
+
+    def test_the_source_of_an_edit_is_not_its_style_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            style, source = Path(directory) / "s.png", Path(directory) / "p.png"
+            style.write_bytes(png(100, 100))
+            source.write_bytes(png(900, 1600))
+            references = [
+                provider_reference(style, role="style"),
+                provider_reference(source),
+            ]
+            plan = build_plan(
+                operation="edit",
+                prompt="use this style",
+                model="gemini-3-pro-image",
+                reference_paths=references,
+                visual_brief=brief_for_references(references, aspect_ratio="9:16"),
+            )
+            self.assertEqual(plan["aspect_ratio"], "9:16")
+
+    def test_only_an_edit_takes_the_shape_of_a_reference(self) -> None:
+        self.assertEqual(
+            build_plan(operation="generate", prompt="A mug")["aspect_ratio"], "1:1"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "wide.png"
+            image.write_bytes(png(1600, 900))
+            reference = provider_reference(image)
+            plan = build_plan(
+                operation="generate",
+                prompt="A new picture of this product",
+                reference_paths=[reference],
+                visual_brief=brief_for_references([reference]),
+            )
+            self.assertEqual(plan["aspect_ratio"], "1:1")
+            self.assertIsNone(plan["aspect_ratio_note"])
+
+    def test_an_edit_asks_for_a_ratio_when_the_shape_cannot_be_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for data in (b"\xff\xd8\xff\xd9", jpeg_header(0, 0)):
+                image = Path(directory) / "broken.jpg"
+                image.write_bytes(data)
+                self.assert_code(
+                    "aspect_ratio_required", partial(self.edit_plan, image, "1:1")
+                )
+                plan = self.edit_plan(image, "4:3", aspect_ratio="4:3")
+                self.assertEqual(plan["aspect_ratio"], "4:3")
 
     def test_previous_id_cannot_change_operation_semantics(self) -> None:
         self.assert_code(

@@ -33,7 +33,7 @@ Important inputs:
 | `prompt` | Frozen prompt, unchanged between planning and execution |
 | `visual_brief` | Closed `banana.visual-brief.v1` object. Required for edit, uploaded references, Search, video, stored continuation, and portfolio; a simple one-shot generation may use the disclosed `planner_minimal` brief |
 | `model` | Closed catalog model ID |
-| `aspect_ratio` | Must be supported by the selected model |
+| `aspect_ratio` | Must be supported by the selected model. Left out, an edit takes the ratio closest to its source, and everything else is `1:1`. `aspect_ratio_note` in the plan says when an edit changes the shape: tell the user |
 | `image_size` | `auto`, `512`, `1K`, `2K`, `4K`, or `8K`, model-dependent |
 | `background` | `auto`, `opaque`, or `transparent`. Transparent needs PNG output and the default model |
 | `thinking_level` | `minimal`, `medium`, or `high` where the model allows it; Lite and Flash accept only `minimal` or `high`; omit for Pro |

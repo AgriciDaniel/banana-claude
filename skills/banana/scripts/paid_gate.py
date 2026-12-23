@@ -158,10 +158,14 @@ def _details(
         f", {first['thinking_level']} thinking" if first["thinking_level"] else ""
     )
     background = "" if first["background"] == "auto" else f", {first['background']}"
+    shape = ""
+    if first["aspect_ratio_note"]:
+        width, height = first["edit_source_size"]
+        shape = f", but the source is {width} x {height}"
     saved_prompt = ", with the prompt text" if first["record_prompt"] else ""
     lines = [
         f"model: {', '.join(models)}",
-        f"size: {first['image_size']}, ratio {first['aspect_ratio']}, "
+        f"size: {first['image_size']}, ratio {first['aspect_ratio']}{shape}, "
         f"{first['output_mime_type']}{background}{thinking}",
         f"saves to{saved_prompt}: {first['output_directory']}",
         *(f"{name}: {text}" for name, text in prompts.items()),

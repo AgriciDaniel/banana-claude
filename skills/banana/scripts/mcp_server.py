@@ -354,8 +354,7 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
     "aspect_ratio": {
         "type": "string",
         "maxLength": MAX_SETTING_LENGTH,
-        "default": "1:1",
-        "description": "Width to height, one of the model's ratios in banana_models.",
+        "description": "Width to height, one of the model's ratios in banana_models. Left out, an edit takes the ratio closest to its source, and everything else is 1:1. Repeat it in a continuation.",
     },
     "image_size": {
         "type": "string",
@@ -368,7 +367,7 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
         "maxItems": 14,
         "items": REFERENCE_ITEM_SCHEMA,
         "default": [],
-        "description": "Pictures that are sent to Google. The first one is the source of an edit.",
+        "description": "Pictures that are sent to Google. The source of an edit is the first one that is not a style.",
     },
     "visual_brief": VISUAL_BRIEF_SCHEMA,
     "thinking_level": {
@@ -915,7 +914,7 @@ def _single_request(arguments: dict[str, Any], operation: str) -> dict[str, Any]
         "operation": operation,
         "prompt": arguments["prompt"],
         "model": arguments.get("model"),
-        "aspect_ratio": arguments.get("aspect_ratio", "1:1"),
+        "aspect_ratio": arguments.get("aspect_ratio"),
         "image_size": arguments.get("image_size", "auto"),
         "reference_paths": arguments.get("references", []),
         "video_url": arguments.get("video_url"),

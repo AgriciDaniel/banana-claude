@@ -16,6 +16,7 @@ import errno
 import hashlib
 import http.client
 import json
+import math
 import os
 import re
 import stat
@@ -29,9 +30,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from decimal import ROUND_UP, Decimal
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Callable, Iterable, NamedTuple, NoReturn, cast
+from typing import Any, Callable, Iterable, Literal, NamedTuple, NoReturn, cast
 
 if sys.version_info < (3, 11):
     # Every script loads this file first or right after the gate.
@@ -673,6 +674,54 @@ def _matches_image_signature(data: bytes, mime_type: str) -> bool:
     return False
 
 
+def _jpeg_orientation(raw: bytes) -> int:
+    """The EXIF orientation of a JPEG, 1 when it names none."""
+    index = 2
+    while (
+        index + 4 <= len(raw)
+        and raw[index] == 0xFF
+        and raw[index + 1] not in b"\xda\xd9"
+    ):
+        length = int.from_bytes(raw[index + 2 : index + 4], "big")
+        segment = raw[index + 4 : index + 2 + length]
+        if raw[index + 1] == 0xE1 and segment.startswith(b"Exif\0\0"):
+            tiff = segment[6:]
+            order: Literal["little", "big"] = "big" if tiff[:2] == b"MM" else "little"
+            start = int.from_bytes(tiff[4:8], order)
+            count = int.from_bytes(tiff[start : start + 2], order)
+            for at in range(start + 2, min(start + 2 + count * 12, len(tiff)), 12):
+                field = tiff[at : at + 12]
+                if int.from_bytes(field[:2], order) == 0x0112:
+                    return int.from_bytes(field[8:10], order)
+            return 1
+        if length < 2:
+            break
+        index += 2 + length
+    return 1
+
+
+def _shown_size(raw: bytes, mime_type: str) -> tuple[int, int] | None:
+    """Width and height as a person sees the picture, or None if not readable."""
+    width, height = image_dimensions(raw, mime_type)
+    if not width or not height:
+        return None
+    if mime_type == "image/jpeg" and 5 <= _jpeg_orientation(raw) <= 8:
+        return height, width
+    return width, height
+
+
+def _ratio_distance(size: tuple[int, int], ratio: str) -> float:
+    """0.0 for the same shape. Twice as wide counts as much as half as wide."""
+    width, height = (int(part) for part in ratio.split(":"))
+    return abs(math.log(size[0] * height / (size[1] * width)))
+
+
+def _edit_source_size(references: list[dict[str, Any]]) -> tuple[int, int] | None:
+    """The size of the picture that is edited: the first that is not a style."""
+    source = next((r for r in references if r["role"] != "style"), references[0])
+    return cast("tuple[int, int] | None", source["shown_size"])
+
+
 def _reference_input(value: str | Path | dict[str, Any]) -> dict[str, Any]:
     if isinstance(value, (str, Path)):
         raise BananaError(
@@ -803,6 +852,7 @@ def validate_references(
                 "disclosure_alias": reference_input["disclosure_alias"],
                 "purpose": reference_input["purpose"],
                 "subject_id": reference_input["subject_id"],
+                "shown_size": _shown_size(raw, mime_type),
             }
         )
     return references
@@ -1324,7 +1374,13 @@ def validate_visual_brief(
         raise BananaError(
             "visual_brief_mismatch",
             "The visual brief does not match the resolved settings of the request: "
-            f"{'; '.join(differences)}. Correct the brief or the request.",
+            f"{'; '.join(differences)}. Correct the brief or the request."
+            + (
+                " An edit without aspect_ratio takes the shape of its source: pass "
+                "aspect_ratio when the user wants the shape in the brief."
+                if normalized["output"]["aspect_ratio"] != aspect_ratio
+                else ""
+            ),
         )
     if not normalized["review_tests"]:
         raise BananaError(
@@ -1366,7 +1422,7 @@ def build_plan(
     operation: str,
     prompt: str,
     model: str | None = None,
-    aspect_ratio: str = "1:1",
+    aspect_ratio: str | None = None,
     image_size: str | None = None,
     reference_paths: Iterable[str | Path | dict[str, Any]] = (),
     video_url: str | None = None,
@@ -1402,8 +1458,25 @@ def build_plan(
 
     selected, info = get_model(model)
     size = normalize_image_size(image_size, info)
-    ratio = validate_aspect_ratio(aspect_ratio, info)
+    ratio = "1:1" if aspect_ratio is None else validate_aspect_ratio(aspect_ratio, info)
     references = validate_references(reference_paths, info["reference_limits"])
+    source_size = (
+        _edit_source_size(references) if operation == "edit" and references else None
+    )
+    if aspect_ratio is None and operation == "edit" and references:
+        if source_size is None:
+            raise BananaError(
+                "aspect_ratio_required",
+                "The width and height of the source picture could not be read. Give the "
+                "aspect_ratio of the edit.",
+            )
+        ratio = min(info["aspect_ratios"], key=partial(_ratio_distance, source_size))
+    aspect_ratio_note = None
+    if source_size is not None and _ratio_distance(source_size, ratio) > 0.03:
+        aspect_ratio_note = (
+            f"The source is {source_size[0]} x {source_size[1]} and the result is "
+            f"{ratio}, so parts of the picture are cut off, added, or squeezed."
+        )
     checked_video_url = validate_video_url(video_url, info)
     video_url_status_disclosure = (
         {
@@ -1700,6 +1773,8 @@ def build_plan(
         "api_endpoint": api_endpoint,
         "catalog_verified_on": catalog.get("verified_on"),
         "aspect_ratio": ratio,
+        "aspect_ratio_note": aspect_ratio_note,
+        "edit_source_size": list(source_size) if source_size else None,
         "image_size": size,
         "image_count": image_count,
         "reference_count": len(references),
@@ -1789,6 +1864,7 @@ def _approval_summary(plan: dict[str, Any]) -> dict[str, Any]:
         "model_status": plan["model_status"],
         "image_size": plan["image_size"],
         "aspect_ratio": plan["aspect_ratio"],
+        "aspect_ratio_note": plan["aspect_ratio_note"],
         "output_mime_type": plan["output_mime_type"],
         "background": plan["background"],
         "thinking_level": plan["thinking_level"],
@@ -4987,7 +5063,7 @@ def execute_image(
     prompt: str,
     approve: Callable[[dict[str, Any]], str],
     model: str | None = None,
-    aspect_ratio: str = "1:1",
+    aspect_ratio: str | None = None,
     image_size: str | None = None,
     reference_paths: Iterable[str | Path | dict[str, Any]] = (),
     video_url: str | None = None,

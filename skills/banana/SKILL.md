@@ -113,8 +113,9 @@ not what should be absent. Two sentences can be enough. Add short LOCKS, EXACT
 COPY, or EDIT DELTA lines only for hard limits, and a safe-area line when the
 layout needs one. Ratio and size are parameters, so keep them out of the
 prompt. Keep the user's own useful words. For an edit, state the change, the
-target, how it blends in, and what stays untouched. If repeated edits damage
-the picture, start again from the original.
+target, how it blends in, and what stays untouched. Leave the ratio out unless
+the user wants another shape: the edit then keeps the shape of its source. If
+repeated edits damage the picture, start again from the original.
 
 ## Choose the model
 
