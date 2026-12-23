@@ -743,6 +743,7 @@ class ServerTests(PaidGateTestCase):
                 "previous_interaction_id_sha256": hashlib.sha256(
                     previous.encode()
                 ).hexdigest(),
+                "video_url_sha256": None,
             }
             (self.output / name).write_bytes(b"picture")
             (self.output / f"{name}.json").write_text(json.dumps(metadata), "utf-8")
@@ -750,12 +751,139 @@ class ServerTests(PaidGateTestCase):
 
         one = plan("Move the cup", "picture-1")
         old, new = save("01", one), save("02", one)
-        self.assertEqual(saved_results(one), [new, old])
-        self.assertEqual(saved_results(plan("Move the lamp", "picture-1")), [])
-        self.assertEqual(saved_results(plan("Move the cup", "picture-2")), [])
+        self.assertEqual(saved_results(one), ([new, old], []))
+        self.assertEqual(saved_results(plan("Move the lamp", "picture-1")), ([], []))
+        self.assertEqual(saved_results(plan("Move the cup", "picture-2")), ([], []))
         # A full folder is read from the newest file on.
         with mock.patch("banana_core.MAX_SIDECARS_READ", 1):
-            self.assertEqual(saved_results(one), [new])
+            self.assertEqual(saved_results(one), ([new], []))
+
+    def test_a_request_with_another_setting_is_not_already_paid(self) -> None:
+        """Both were approved, and they differ, so both are paid and run."""
+        video = "https://www.youtube.com/watch?v="
+        cases: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...] = (
+            ("thinking", {"thinking_level": "minimal"}, {"thinking_level": "high"}),
+            ("web search", {}, {"web_search": True}),
+            ("image search", {"web_search": True}, {"image_search": True}),
+            (
+                "video",
+                {"video_url": f"{video}{'a' * 11}"},
+                {"video_url": f"{video}{'b' * 11}"},
+            ),
+        )
+        base = self.cases()["banana_generate"][0]
+        for name, one, two in cases:
+            with self.subTest(setting=name):
+                brief = {"visual_brief": visual_brief(reference=False)}
+                planned = [
+                    self.replan("banana_generate", **brief, **changes)
+                    for changes in (one, two)
+                ]
+                with self.person_said_yes():
+                    for changes, document in zip((one, two), planned, strict=True):
+                        given = {
+                            **base,
+                            **brief,
+                            **changes,
+                            "approval_id": document["approval_id"],
+                        }
+                        result = self.call("banana_generate", given)
+                        self.assertFalse(result["isError"], result)
+                for changes in (one, two):
+                    again = self.replan("banana_generate", **brief, **changes)
+                    self.assertEqual(len(again["earlier_results"]["saved"]), 1)
+                    self.assertEqual(again["earlier_results"]["similar"], [])
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
+    def test_an_older_sidecar_is_only_a_maybe_and_refuses_nothing(self) -> None:
+        arguments = self.cases()["banana_generate"][0]
+        with self.person_said_yes():
+            first = self.replan("banana_generate", label="x" * 80)
+            self.call(
+                "banana_generate",
+                {**arguments, "label": "x" * 80, "approval_id": first["approval_id"]},
+            )
+        (sidecar,) = self.output.glob("banana_*.json")
+        metadata = json.loads(sidecar.read_text("utf-8"))
+        # Version 3.1.0 wrote neither these nor the background.
+        for name in (
+            *("thinking_level", "web_search", "image_search"),
+            *("video_url_sha256", "background"),
+        ):
+            metadata.pop(name, None)
+        old, picture = json.dumps(metadata), sidecar.with_suffix("").name
+        sidecar.write_text(old, "utf-8")
+
+        planned = self.replan("banana_generate")
+        self.assertEqual(planned["earlier_results"]["saved"], [])
+        self.assertEqual(planned["earlier_results"]["similar"], [picture])
+        self.assertIn("may already be paid", planned["earlier_results"]["note"])
+        summary = planned["approval"]["summary"]
+        self.assertIn("A SIMILAR PICTURE MAY ALREADY BE PAID", summary)
+        self.assertIn(picture, summary)
+        self.assertNotIn("CUT", summary)
+        self.assertNotIn("ALREADY PAID AND SAVED", summary)
+        self.assertNotIn("was already paid", planned["approval"]["next"])
+        self.assertIn(picture, planned["approval"]["next"])
+        # The old file does say whether Search was on.
+        searched = self.replan(
+            "banana_generate",
+            web_search=True,
+            visual_brief=visual_brief(reference=False),
+        )
+        self.assertEqual(searched["earlier_results"]["similar"], [])
+
+        # A maybe that comes or goes after the approval changes nothing.
+        sidecar.unlink()
+        without = self.replan("banana_generate")
+        self.assertNotIn("SIMILAR", without["approval"]["summary"])
+        with self.person_said_yes():
+            for document, present in ((planned, False), (without, True)):
+                for path in self.output.glob("banana_*.json"):
+                    path.unlink()
+                if present:
+                    sidecar.write_text(old, "utf-8")
+                result = self.call(
+                    "banana_generate",
+                    {**arguments, "approval_id": document["approval_id"]},
+                )
+                self.assertFalse(result["isError"], result)
+
+    def test_a_saved_picture_that_goes_after_the_approval_refuses_nothing(self) -> None:
+        arguments = self.cases()["banana_generate"][0]
+        with self.person_said_yes():
+            for _ in range(2):
+                planned = self.replan("banana_generate")
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+                result = self.call(
+                    "banana_generate",
+                    {**arguments, "approval_id": planned["approval_id"]},
+                )
+                self.assertFalse(result["isError"], result)
+        self.assertEqual(self.provider.call_count, 2)
+
+    def test_a_portfolio_says_how_many_of_its_requests_are_paid(self) -> None:
+        tool = "banana_portfolio_generate"
+        arguments = self.cases()[tool][0]
+        planned = self.replan(tool)
+        with self.person_said_yes():
+            self.call(tool, {**arguments, "approval_id": planned["approval_id"]})
+        for prompts, paid in ((["Direct", "Risk"], 2), (["Direct", "Third"], 1)):
+            again = self.replan(tool, prompts=prompts)
+            self.assertIn(
+                f"for {paid} of these 2 requests", again["approval"]["summary"]
+            )
+            self.assertEqual(again["earlier_results"]["requests_already_paid"], paid)
+        # Google got the same request, so a single plan finds the picture too.
+        single = self.replan(
+            "banana_generate",
+            prompt="Direct",
+            model="gemini-3-pro-image",
+            visual_brief=arguments["visual_brief"],
+        )
+        self.assertEqual(len(single["earlier_results"]["saved"]), 1)
 
     def test_a_stopped_call_is_finished_and_the_next_plan_says_so(self) -> None:
         """A stop in /tasks sends a cancel. The server works on and saves."""

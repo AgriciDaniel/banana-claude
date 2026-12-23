@@ -34,15 +34,25 @@ REMOVED_FLAGS = (
 )
 
 
+def _earlier(plan: dict[str, Any]) -> dict[str, Any]:
+    return earlier_results(
+        item["plan"] for item in plan.get("items") or [{"plan": plan}]
+    )
+
+
 def gate_request(
-    plan: dict[str, Any], working_folder: str | None = None
+    plan: dict[str, Any],
+    working_folder: str | None = None,
+    earlier: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return the gate's request for one build_plan plan or one portfolio plan.
 
     The gate compares every value again right before the call, so a request that
     changed after the approval is refused. A file outside the working folder is
     marked. The default is the current folder, which the gate restores for `run`.
+    `earlier` are the saved pictures to show. The default is to look for them now.
     """
+    earlier = earlier or _earlier(plan)
     items = plan.get("items")
     if items:
         action = f"generate {len(items)} picture{'s' if len(items) > 1 else ''}"
@@ -65,6 +75,7 @@ def gate_request(
             "visual_brief",
         }
     }
+    params["earlier_results"] = earlier
     params["references"] = [reference["sha256"] for reference in first["references"]]
     if items:
         params["items"] = [item["plan"]["request_fingerprint"] for item in items]
@@ -78,7 +89,9 @@ def gate_request(
         "target": PROVIDER_API_HOST,
         "items": plan["provider_attempt_count"],
         "max_cost_usd": plan["cost_ceiling_usd"],
-        "details": _details(plan, first, prompts, working_folder or os.getcwd()),
+        "details": _details(
+            plan, first, prompts, working_folder or os.getcwd(), earlier
+        ),
         "params": params,
         "inputs": {
             **prompts,
@@ -150,6 +163,7 @@ def _details(
     first: dict[str, Any],
     prompts: dict[str, str],
     working_folder: str,
+    earlier: dict[str, Any],
 ) -> list[str]:
     """What the person reads, the most important lines first, at most 20 lines."""
     items = plan.get("items") or [{"plan": plan}]
@@ -176,17 +190,22 @@ def _details(
                 f"{_quoted(file[:80])} ({size})"
             ]
     saved_prompt = ", with the prompt text" if first["record_prompt"] else ""
-    # The gate compares these lines again before the call. So a result that arrived
-    # after the approval, for example of a stopped call, refuses the second payment.
-    saved = earlier_results(item["plan"] for item in items)["saved"]
-    already_paid = (
-        [
-            f"ALREADY PAID AND SAVED: {len(saved)} picture"
-            f"{'s' if len(saved) > 1 else ''} of this same request, the newest is {saved[0]}"
+    already_paid = []
+    if saved := earlier["saved"]:
+        count = f"{len(saved)} picture{'s' if len(saved) > 1 else ''}"
+        whose = (
+            f", for {earlier['requests_already_paid']} of these {len(items)} requests"
+            if len(items) > 1
+            else " of this same request"
+        )
+        already_paid = [
+            f"ALREADY PAID AND SAVED: {count}{whose}, the newest is {saved[0]}"
         ]
-        if saved
-        else []
-    )
+    elif similar := earlier["similar"]:
+        already_paid = [
+            "A SIMILAR PICTURE MAY ALREADY BE PAID, its file lacks some settings: "
+            f"{similar[0]}"
+        ]
     lines = [
         *already_paid,
         f"model: {', '.join(models)}",
@@ -326,12 +345,48 @@ def print_plan_and_exit(plan: dict[str, Any], public: dict[str, Any]) -> NoRetur
     raise SystemExit(approval_gate.EXIT_NOT_APPROVED)
 
 
+def _names(pictures: list[str]) -> str:
+    more = f" and {len(pictures) - 10} more" if len(pictures) > 10 else ""
+    return f"{', '.join(pictures[:10])}{more}"
+
+
+def _authorize(
+    plan_id: str,
+    plan: dict[str, Any],
+    working_folder: str | None = None,
+    ticket: str | None = None,
+) -> None:
+    """Use up the approval for exactly this plan. Else raise GateError and say why.
+
+    The gate compares every value. Only the list of saved pictures is taken from the
+    approved plan, as the person saw it: a file that went away, or that is only
+    similar, is no reason to refuse. A picture of this same request that was saved
+    since then is one, for example of a stopped call. It would be paid twice.
+    """
+    now = shown = _earlier(plan)
+    try:
+        approved = approval_gate.load_plan(plan_id)["core"]["params"]
+        if approved.get("request_fingerprint") == plan["request_fingerprint"]:
+            shown = approved.get("earlier_results") or now
+        if set(now["saved"]) - set(shown["saved"]):
+            raise approval_gate.GateError(
+                "a picture of this same request was saved after the plan was made, so "
+                "it is already paid"
+            )
+        approval_gate.authorize(
+            plan_id, **gate_request(plan, working_folder, shown), ticket=ticket
+        )
+    except approval_gate.GateError as exc:
+        error = f"{exc}. Nothing was sent."
+        raise approval_gate.GateError(error, exc.code) from exc
+
+
 def approve_or_exit(plan_id: str, plan: dict[str, Any]) -> str:
     """Use up the approval for exactly this plan. Else print why and exit 2, 3 or 4."""
     try:
-        approval_gate.authorize(plan_id, **gate_request(plan))
+        _authorize(plan_id, plan)
     except approval_gate.GateError as exc:
-        error = f"{exc}. Nothing was sent."
+        error = str(exc)
         if exc.code == approval_gate.EXIT_NOT_APPROVED:
             error += (
                 f" In Claude Code with the plugin, run: {gate_command('run', plan_id)} "
@@ -361,11 +416,16 @@ def tool_plan(
     """Return the public plan for the MCP client, with the id of the stored plan."""
     made = make_plan(plan, _project_folder())
     first = f"{public['key_note']} Do that first. " if "key_note" in public else ""
-    saved = public["earlier_results"]["saved"]
-    if saved:
+    earlier = public["earlier_results"]
+    if earlier["saved"]:
         first += (
-            f"The same request was already paid: show the person {', '.join(saved)} "
-            "and ask if they want to pay again. "
+            f"Already paid and saved: {_names(earlier['saved'])}. Show the person and "
+            "ask if they want to pay again. "
+        )
+    elif earlier["similar"]:
+        first += (
+            f"A similar picture may already be paid: {_names(earlier['similar'])}. Show "
+            "the person and let them decide. "
         )
     return {
         "approval_summary": public["approval_summary"],
@@ -388,9 +448,7 @@ def tool_plan(
 def approve_tool_call(plan_id: str, ticket: str | None, plan: dict[str, Any]) -> str:
     """Use up the approval for exactly this plan. Else raise BananaError."""
     try:
-        approval_gate.authorize(
-            plan_id, **gate_request(plan, _project_folder()), ticket=ticket
-        )
+        _authorize(plan_id, plan, _project_folder(), ticket)
     except approval_gate.GateError as exc:
         if exc.code == approval_gate.EXIT_NOT_APPROVED:
             code = "approval_required"
@@ -408,7 +466,7 @@ def approve_tool_call(plan_id: str, ticket: str | None, plan: dict[str, Any]) ->
             )
         raise BananaError(
             code,
-            f"{exc}. Nothing was sent. {next_step}",
+            f"{exc} {next_step}",
             details={"provider_called": False},
         ) from exc
     return plan_id

@@ -179,12 +179,16 @@ possible.
      lose a paid picture. Before any new plan after a call without an answer:
      1. Look in the output folder of the plan for a `banana_*` picture that is
         newer than the call.
-     2. Run `cost_tracker.py today`. It lists the last paid answers with their time.
-     3. Plan again, and read `earlier_results`. It names every saved picture of the
-        same request, and the permission prompt says ALREADY PAID AND SAVED. Show
-        the picture before you ask for another payment. An empty list proves
+     2. Run `cost_tracker.py today`. It lists the last paid answers of this day in
+        UTC, with their time.
+     3. Plan again, and read `earlier_results`. `saved` holds pictures of the same
+        request, and the permission prompt says ALREADY PAID AND SAVED. `similar`
+        holds pictures of older versions that may be the same. Show the picture
+        before you ask for another payment. An empty list proves
         nothing: a request that was cut off leaves no trace on this computer. Then
         ask the user to look at https://aistudio.google.com/spend first.
+   - Several takes of one request go one after the other: plan, approve, run, then
+     plan the next. A second plan that was approved before is refused.
    - Run the `run` command with the longest Bash timeout (600000) or in the
      background.
    - A no, or a refusal by the gate, ends the attempt. Do not look for another

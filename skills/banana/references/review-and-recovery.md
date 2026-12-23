@@ -12,7 +12,8 @@ have been inspected. Transport success is not creative success.
 - Dimensions and aspect are plausible for the requested tier.
 - The metadata sidecar records a one-way SHA-256 interaction reference, model,
   prompt hash, artifact hash, `visual_brief_schema_version`, `brief_sha256`,
-  `brief_source`, storage setting, and whether grounding was used. The raw brief,
+  `brief_source`, storage setting, thinking level, the kinds of Search, a hash of
+  the video link, and whether grounding was used. The raw brief,
   raw interaction identifiers, and grounding attribution remain transient and
   are not written to the sidecar.
 - Every returned image block was saved. Do not silently inspect only the last

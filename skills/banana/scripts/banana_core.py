@@ -1971,38 +1971,55 @@ def _approval_summary(plan: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def saved_results(plan: dict[str, Any]) -> list[str]:
-    """Names of saved pictures of this request in its output folder, newest first.
+def _sent_settings(plan: dict[str, Any]) -> dict[str, Any]:
+    """What tells two requests apart, as a sidecar holds it. Plans are compared with it.
 
-    A sidecar is written only after Google answered, so each of them is paid. It
-    holds the prompt, brief, pictures, model, and output settings, but not the
-    thinking level, Search, or a video link.
+    The references and the continued picture have their own fields. The operation is
+    left out, because Google does not get it.
     """
-    wanted = {
-        key: plan[key]
-        for key in (
-            "model",
-            "operation",
-            "aspect_ratio",
-            "image_size",
-            "background",
-            "store",
-            "prompt_sha256",
-            "brief_sha256",
-        )
+    video_url = plan["video_url"]
+    return {
+        **{
+            key: plan[key]
+            for key in (
+                "model",
+                "aspect_ratio",
+                "image_size",
+                "background",
+                "store",
+                "prompt_sha256",
+                "brief_sha256",
+                "thinking_level",
+                "web_search",
+                "image_search",
+            )
+        },
+        "video_url_sha256": (
+            hashlib.sha256(video_url.encode("utf-8")).hexdigest() if video_url else None
+        ),
     }
-    wanted["previous_interaction_id_sha256"] = _provider_identifier_digest(
-        plan["previous_interaction_id"]
-    )
+
+
+def saved_results(plan: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Names of saved pictures in the output folder, newest first: same, then maybe.
+
+    A sidecar is written only after Google answered, so each picture is paid. "Same"
+    means that the sidecar holds every setting of this request. An older sidecar
+    lacks some settings. When all others agree, the picture is a maybe.
+    """
+    wanted = _sent_settings(plan)
+    searched = plan["web_search"] or plan["image_search"]
+    previous = _provider_identifier_digest(plan["previous_interaction_id"])
     pictures = [reference["sha256"] for reference in plan["references"]]
     folder = Path(plan["output_directory"])
+    same: list[str] = []
+    maybe: list[str] = []
     try:
         names = sorted(
             filter(SAVED_SIDECAR.fullmatch, os.listdir(folder)), reverse=True
         )
     except OSError:
-        return []
-    saved = []
+        return same, maybe
     for name in names[:MAX_SIDECARS_READ]:
         try:
             metadata = json.loads(
@@ -2014,29 +2031,40 @@ def saved_results(plan: dict[str, Any]) -> list[str]:
                     label="Sidecar",
                 )
             )
-            same = [
-                ref["sha256"] for ref in metadata["references"]
-            ] == pictures and all(
-                metadata.get(key) == value for key, value in wanted.items()
+            agrees = (
+                [reference["sha256"] for reference in metadata["references"]]
+                == pictures
+                and metadata["prompt_sha256"] == wanted["prompt_sha256"]
+                and metadata.get("previous_interaction_id_sha256") == previous
+                and metadata.get("grounding_used", searched) == searched
+                and all(
+                    metadata.get(key, value) == value for key, value in wanted.items()
+                )
             )
         except (BananaError, ValueError, RecursionError, KeyError, TypeError):
             continue  # Not written by Banana, or damaged. It proves nothing.
         picture = name.removesuffix(".json")
-        if same and (folder / picture).is_file():
-            saved.append(picture)
-    return saved
+        if agrees and (folder / picture).is_file():
+            (same if wanted.keys() <= metadata.keys() else maybe).append(picture)
+    return same, maybe
 
 
 def earlier_results(plans: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """What this computer can tell about an earlier paid run of the same request."""
-    saved = sorted(
-        {name for plan in plans for name in saved_results(plan)}, reverse=True
-    )
+    found = [saved_results(plan) for plan in plans]
+    saved = sorted({name for same, _ in found for name in same}, reverse=True)
+    similar = sorted({name for _, maybe in found for name in maybe}, reverse=True)
     if saved:
         note = (
-            "These pictures of the same prompt, brief, references, model, and size were "
-            "already paid and are saved in the output folder. Show them to the user "
-            "before they approve another payment."
+            "The pictures under saved were already paid for the same request. Show "
+            "them to the user before they approve another payment."
+        )
+    elif similar:
+        note = (
+            "The pictures under similar may already be paid for the same request. An "
+            "older version of Banana saved them without all settings, such as the "
+            "thinking level, the kind of Search, or the video link. Show them to the "
+            "user, who decides."
         )
     else:
         note = (
@@ -2045,7 +2073,12 @@ def earlier_results(plans: Iterable[dict[str, Any]]) -> dict[str, Any]:
             "answer, check `cost_tracker.py today` and https://aistudio.google.com/spend "
             "before a new approval."
         )
-    return {"saved": saved, "note": note}
+    return {
+        "saved": saved,
+        "similar": similar,
+        "requests_already_paid": sum(1 for same, _ in found if same),
+        "note": note,
+    }
 
 
 def checked_public_plan(plan: dict[str, Any]) -> dict[str, Any]:
@@ -4750,15 +4783,9 @@ def _save_interaction_with_capability(
             "schema_version": 1,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "provider": catalog["provider"],
-            "model": plan["model"],
             "operation": plan["operation"],
-            "aspect_ratio": plan["aspect_ratio"],
-            "image_size": plan["image_size"],
-            "background": plan["background"],
-            "store": plan["store"],
-            "prompt_sha256": plan["prompt_sha256"],
+            **_sent_settings(plan),
             "visual_brief_schema_version": VISUAL_BRIEF_SCHEMA_VERSION,
-            "brief_sha256": plan["brief_sha256"],
             "brief_source": plan["brief_source"],
             "references": [
                 {

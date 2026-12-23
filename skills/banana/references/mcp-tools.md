@@ -25,11 +25,13 @@ plan is written to the approval folder described in `SECURITY.md`. A change to
 any field, a reference file, the output folder, the catalog, or a price needs a
 new plan. `key_configured` says whether a Gemini key is there. When it is false,
 the paid call would fail after the approval, so the user sets the key first.
-`earlier_results` names pictures of the same prompt, brief, references, model, and
-size that are already paid and saved in the output folder. When one arrives after the
-approval, the call is refused and a new plan shows it. An empty list is no proof that
-nothing was paid: another folder, a moved file, or a request that was cut off is not
-seen.
+`earlier_results` looks in the output folder. Under `saved` are pictures of exactly
+this request: they are already paid. When one arrives after the approval, the call is
+refused, and the message names it. Under `similar` are pictures that may already be
+paid: an older version of Banana did not record every setting, such as the thinking
+level, the kind of Search, or the video link. They refuse nothing, the user decides.
+An empty list is no proof that nothing was paid: another folder, a moved file, a
+request that was cut off, or anything beyond the newest 200 pictures is not seen.
 
 Important inputs:
 
