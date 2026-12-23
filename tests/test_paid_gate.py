@@ -798,6 +798,53 @@ class ServerTests(PaidGateTestCase):
         ]
         self.assertEqual(shell, [f"{s}(*approval_mcp*)" for s in shells.split("|")])
 
+    def test_every_file_that_a_hook_starts_is_there(self) -> None:
+        hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]
+        commands = [
+            hook["command"]
+            for entries in hooks.values()
+            for entry in entries
+            for hook in entry["hooks"]
+        ]
+        self.assertTrue(commands)
+        for command in commands:
+            (name,) = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\"]+)\"", command)
+            self.assertTrue((ROOT / name).is_file(), name)
+
+    @unittest.skipIf(os.name == "nt", "runs the command in sh")
+    def test_a_crash_of_the_paid_tool_hook_is_reported_and_blocks_nothing(self) -> None:
+        """Exit 0 hid the crash. Exit 2, Python's code for a missing file, blocks."""
+        hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]
+        (command,) = [
+            hook["command"]
+            for entry in hooks["PreToolUse"]
+            if entry["matcher"].startswith("mcp__")
+            for hook in entry["hooks"]
+        ]
+        script = self.home / "skills/banana/scripts/approval_mcp.py"
+        script.parent.mkdir(parents=True)
+
+        def run() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", "-c", command],
+                env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(self.home)},
+                input="{}",
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=20,
+            )
+
+        missing = run()
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+        self.assertIn("approval_mcp.py", missing.stderr)
+        script.write_text("raise RuntimeError('broken')\n", "utf-8")
+        crashed = run()
+        self.assertEqual((crashed.returncode, crashed.stdout), (1, ""))
+        self.assertIn("broken", crashed.stderr)
+        script.write_text("print('{}')\n", "utf-8")
+        self.assertEqual((run().returncode, run().stdout), (0, "{}\n"))
+
     def test_the_server_does_not_run_as_a_planned_command(self) -> None:
         result = subprocess.run(
             [sys.executable, str(SCRIPTS / "mcp_server.py"), "--plan", "a" * 24],
