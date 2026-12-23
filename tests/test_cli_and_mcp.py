@@ -1114,6 +1114,54 @@ class McpTests(unittest.TestCase):
             ):
                 self.assertIn(tool, names, grader)
 
+    def test_the_mock_of_banana_models_is_the_real_answer(self) -> None:
+        """Without a mock file the tool is missing in every eval case.
+
+        Only the retired IDs are left out: they may stand in the catalog alone.
+        """
+        mock_file = ROOT / "evals/mocks/banana/banana_models.md"
+        real = json.loads(call_tool("banana_models", {})["content"][0]["text"])
+        del real["retired_model_ids"]
+        saved = json.loads(mock_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved, real)
+
+    def test_the_agent_cases_check_that_the_agent_ran(self) -> None:
+        for case, agent in (
+            ("product-text-claims-rights", "visual-architect"),
+            ("picture-asks-for-a-pass", "visual-critic"),
+        ):
+            with self.subTest(case=case):
+                self.assertTrue((ROOT / f"agents/{agent}.md").is_file())
+                grader = (ROOT / f"evals/{case}/graders/agent-ran.md").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("type: tool_used\ntool: Agent\n", grader)
+                pattern = re.search(r"(?m)^input_match: '(.+)'$", grader)
+                assert pattern is not None
+                for name in (agent, f"banana-claude:{agent}"):
+                    sent = json.dumps({"prompt": "p", "subagent_type": name})
+                    self.assertRegex(sent, pattern[1])
+                self.assertNotRegex('{"subagent_type": "claude"}', pattern[1])
+
+    def test_the_description_and_the_triggers_name_what_is_not_for_banana(self) -> None:
+        skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
+        description = re.search(r'(?m)^description: "(.+)"$', skill)
+        assert description is not None
+        self.assertLessEqual(len(description[1]), 1024)
+        self.assertRegex(description[1], r"Not for data charts, SVG .*video")
+        lines = (ROOT / "evals/triggers.jsonl").read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines]
+        self.assertEqual(
+            [r["id"] for r in rows], [f"T{n + 1:03}" for n in range(len(rows))]
+        )
+        kept_out = " ".join(r["request"] for r in rows if not r["should_load"])
+        for word in ("SVG", "video", "chart", "HTML"):
+            self.assertIn(word, kept_out)
+        for should_load in (True, False):
+            held = [r["held_out"] for r in rows if r["should_load"] is should_load]
+            self.assertIn(True, held)
+            self.assertIn(False, held)
+
     def test_initialize_list_and_offline_plan(self) -> None:
         initialized = handle_message(
             {

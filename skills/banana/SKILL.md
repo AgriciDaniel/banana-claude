@@ -1,6 +1,6 @@
 ---
 name: banana
-description: "Plan, generate, edit, compare, and review images with Google Gemini (Nano Banana) image models, with an exact plan and explicit approval before every paid call. Use when the user asks to create or edit an image, picture, photo, illustration, logo, thumbnail, poster, banner, product shot, mockup, character sheet, infographic, or diagram; keep a character or product consistent across images; add exact text to an image; or compare image models."
+description: "Plan, generate, edit, compare, and review images with Google Gemini (Nano Banana) image models, with an exact plan and explicit approval before every paid call. Use when the user asks to create or edit an image, picture, photo, illustration, logo, thumbnail, poster, banner, product shot, mockup, character sheet, infographic, or diagram; keep a character or product consistent across images; add exact text to an image; or compare image models. Not for data charts, SVG or HTML graphics, video, or only resizing a picture."
 argument-hint: "[advise|generate|edit|continue|portfolio|typeset|preset|cost|doctor] <request>"
 metadata:
   version: "4.0.0"
