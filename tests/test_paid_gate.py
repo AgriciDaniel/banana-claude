@@ -38,7 +38,7 @@ import edit
 import generate
 import paid_gate
 import portfolio
-from banana_core import build_plan
+from banana_core import BananaError, api_key_from_env, build_plan
 from mcp_server import call_tool, handle_message
 
 REFERENCE = {
@@ -169,6 +169,28 @@ class ScriptTests(PaidGateTestCase):
                 code = exc.code
         document = json.loads(out.getvalue()) if out.getvalue() else {}
         return code, document, err.getvalue()
+
+    def test_every_script_plan_says_whether_a_key_is_there(self) -> None:
+        for script, (main, arguments, _) in self.cases().items():
+            for key, present in (("synthetic-key", True), ("", False)):
+                with (
+                    self.subTest(script=script, present=present),
+                    mock.patch.dict(os.environ, {"GEMINI_API_KEY": key}),
+                ):
+                    code, planned, _ = self.run_main(script, main, arguments)
+                    self.assertEqual(code, 3)
+                    self.assertIs(planned["plan"]["key_configured"], present)
+                    self.assertEqual("key_note" in planned["plan"], not present)
+
+    def test_a_missing_key_names_the_command_that_sets_it(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}),
+            self.assertRaises(BananaError) as caught,
+        ):
+            api_key_from_env()
+        self.assertEqual(caught.exception.code, "missing_api_key")
+        for part in ("/plugin configure banana-claude@", "GEMINI_API_KEY"):
+            self.assertIn(part, caught.exception.message)
 
     def test_the_edit_script_keeps_the_shape_of_the_source(self) -> None:
         self.image.write_bytes(png(900, 1600))
@@ -582,6 +604,27 @@ class ServerTests(PaidGateTestCase):
         sent = json.loads(self.provider.call_args.args[0].data)
         self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
         self.assertEqual(sent["response_format"]["image_size"], "1K")
+
+    def test_a_plan_says_whether_a_key_is_there(self) -> None:
+        """Without it the person approved first and only then heard of the key."""
+        for tool, plan_tool in PAID_TOOLS.items():
+            arguments, extra, _ = self.cases()[tool]
+            for key, present in (("synthetic-key", True), (" ", False), (None, False)):
+                with self.subTest(tool=tool, key=key):
+                    with mock.patch.dict(os.environ, {"GEMINI_API_KEY": key or ""}):
+                        if key is None:
+                            del os.environ["GEMINI_API_KEY"]
+                        planned = call_tool(plan_tool, {**arguments, **extra})
+                    text = planned["content"][0]["text"]
+                    document = json.loads(text)
+                    self.assertIs(document["key_configured"], present)
+                    self.assertNotIn("synthetic-key", text)
+                    self.assertEqual("key_note" in document, not present)
+                    self.assertEqual(
+                        "/plugin configure banana-claude"
+                        in document["approval"]["next"],
+                        not present,
+                    )
 
     def test_the_prompt_says_when_an_edit_changes_the_shape(self) -> None:
         self.image.write_bytes(png(1600, 900))

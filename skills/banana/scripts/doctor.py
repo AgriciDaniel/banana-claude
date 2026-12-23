@@ -223,8 +223,8 @@ def run_checks() -> list[dict[str, Any]]:
         has_key = None
         key_detail = (
             "Claude Code gives the plugin's key only to its MCP server and hooks, so "
-            "this script cannot see it. Look at the plugin's settings under /plugin "
-            "in Claude Code"
+            "this script cannot see it. Every plan of banana_plan says it in "
+            "key_configured. /plugin configure in Claude Code sets the key"
         )
     elif plugin_mode:
         has_key = bool(os.environ[PLUGIN_USER_CONFIG_ENV].strip())

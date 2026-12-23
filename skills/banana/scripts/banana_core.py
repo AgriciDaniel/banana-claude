@@ -65,6 +65,11 @@ UNANSWERED_ATTEMPT_WARNING = (
     "https://aistudio.google.com/spend first, where a charge can take up to 24 "
     "hours to show. A new attempt is a new possible charge and needs a new plan."
 )
+MISSING_KEY_MESSAGE = (
+    "No Gemini API key is configured. In Claude Code the user runs "
+    "`/plugin configure banana-claude@banana-claude-marketplace`. A script that is "
+    "run by hand reads GEMINI_API_KEY."
+)
 # Windows opens descriptors in text mode unless this flag is set.
 O_BINARY = int(getattr(os, "O_BINARY", 0))
 SUPPORTED_THINKING_LEVELS = {"minimal", "medium", "high"}
@@ -620,10 +625,15 @@ def api_key_from_env() -> str:
     if value and value.strip():
         return value.strip()
     raise BananaError(
-        "missing_api_key",
-        "No Gemini API key is configured. Configure the plugin secret or set GEMINI_API_KEY.",
-        details={"provider_called": False},
+        "missing_api_key", MISSING_KEY_MESSAGE, details={"provider_called": False}
     )
+
+
+def key_status() -> dict[str, Any]:
+    """Say whether a key is there, never which one, before a person approves."""
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return {"key_configured": True}
+    return {"key_configured": False, "key_note": MISSING_KEY_MESSAGE}
 
 
 def _read_regular_file_bounded(
@@ -1919,7 +1929,7 @@ def checked_public_plan(plan: dict[str, Any]) -> dict[str, Any]:
     preflight_output_publication(plan["output_directory"])
     public = public_plan(plan)
     public["network_called"] = False
-    return public
+    return {**key_status(), **public}
 
 
 def _encode_reference(reference: dict[str, Any]) -> dict[str, Any]:

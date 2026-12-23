@@ -334,6 +334,7 @@ def tool_plan(
 ) -> dict[str, Any]:
     """Return the public plan for the MCP client, with the id of the stored plan."""
     made = make_plan(plan, _project_folder())
+    key_note = f"{public['key_note']} Do that first. " if "key_note" in public else ""
     return {
         "approval_summary": public["approval_summary"],
         "approval_id": made["plan_id"],
@@ -341,7 +342,8 @@ def tool_plan(
             "summary": made["summary"],
             "expires_in_seconds": made["expires_in_seconds"],
             "next": (
-                f"Show the person the plan and the price. Then call {paid_tools} with the "
+                f"{key_note}Show the person the plan and the price. Then call "
+                f"{paid_tools} with the "
                 "same arguments and this approval_id: Claude Code asks the person. If the "
                 "call is refused because nobody could be asked, the person runs this in "
                 f"their own terminal window, and you call it again: {made['approve_command']}"

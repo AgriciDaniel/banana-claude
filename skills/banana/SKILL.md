@@ -142,6 +142,8 @@ possible.
    - Plugin: call banana_plan.
    - Standalone: run generate.py or edit.py with the final arguments. It prints
      the plan and exits 3, which means "needs approval".
+   - When `key_configured` is false, pass on `key_note` and wait for the user to
+     set the key. Never ask for the key in the chat.
 3. Show the plan. Lead with four lines:
    - **Picture:** the exact prompt, or its first sentence with the full text
      right below.

@@ -23,7 +23,8 @@ Checks one `generate`, `edit`, or `continue` request against the catalog and
 returns the plan, its price, and an `approval_id`. Nothing is sent to Google. The
 plan is written to the approval folder described in `SECURITY.md`. A change to
 any field, a reference file, the output folder, the catalog, or a price needs a
-new plan.
+new plan. `key_configured` says whether a Gemini key is there. When it is false,
+the paid call would fail after the approval, so the user sets the key first.
 
 Important inputs:
 
@@ -161,7 +162,7 @@ How files are written safely is described in `SECURITY.md`.
 
 | Code | Meaning | Response |
 |---|---|---|
-| `missing_api_key` | Plugin secret or environment is absent, with `provider_called: false` | Configure the sensitive plugin option |
+| `missing_api_key` | Plugin secret or environment is absent, with `provider_called: false` | Pass on the command in the message. Never ask for the key in the chat |
 | `unsupported_*` | Model/capability combination is invalid | Re-plan with a supported route |
 | `structured_brief_required` | A risk-gated route omitted `banana.visual-brief.v1` | Freeze and show the supplied brief, then plan again |
 | `visual_brief_mismatch` | Brief references or resolved output do not match the request | Correct the brief or request and create a new plan |
