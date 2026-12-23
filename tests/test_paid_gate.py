@@ -189,6 +189,35 @@ class ScriptTests(PaidGateTestCase):
                 )
                 self.assertIn("ALREADY PAID", again["approval"]["summary"])
 
+    def test_a_script_refusal_after_a_payment_names_the_saved_picture(self) -> None:
+        for script, (main, arguments, _) in self.cases().items():
+            with self.subTest(script=script):
+                one, two = (
+                    self.run_main(script, main, arguments)[1]["approval"]["plan_id"]
+                    for _ in range(2)
+                )
+                with self.person_said_yes():
+                    self.run_main(script, main, [*arguments, "--plan", one])
+                    paid = self.provider.call_count
+                    saved = [
+                        path.with_suffix("").name
+                        for path in self.output.glob("banana_*.json")
+                    ]
+                    self.assertTrue(saved)
+                    for plan_id, why in (
+                        (two, "saved after the plan was made"),
+                        (one, "used already"),
+                    ):
+                        code, refused, _ = self.run_main(
+                            script, main, [*arguments, "--plan", plan_id]
+                        )
+                        self.assertEqual(code, approval_gate.EXIT_BAD_PLAN)
+                        for part in (why, *saved, str(self.output), "--plan"):
+                            self.assertIn(part, refused["error"])
+                self.assertEqual(self.provider.call_count, paid)
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
     def test_every_script_plan_says_whether_a_key_is_there(self) -> None:
         for script, (main, arguments, _) in self.cases().items():
             for key, present in (("synthetic-key", True), ("", False)):
@@ -942,6 +971,31 @@ class ServerTests(PaidGateTestCase):
         self.assertEqual(refused["code"], "approval_refused")
         self.assertIn("earlier_results", refused["message"])
         self.provider.assert_called_once()
+
+    def test_every_refusal_after_a_payment_names_the_saved_picture(self) -> None:
+        for tool in self.cases():
+            with self.subTest(tool=tool):
+                arguments = self.cases()[tool][0]
+                one, two = (self.replan(tool) for _ in range(2))
+                with self.person_said_yes():
+                    self.call(tool, {**arguments, "approval_id": one["approval_id"]})
+                    saved = self.replan(tool)["earlier_results"]["saved"]
+                    # The other plan, and the used plan after a call without an answer.
+                    for document, why in (
+                        (two, "saved after the plan was made"),
+                        (one, "used already"),
+                    ):
+                        refused = self.error(
+                            self.call(
+                                tool,
+                                {**arguments, "approval_id": document["approval_id"]},
+                            )
+                        )
+                        self.assertEqual(refused["code"], "approval_refused")
+                        for part in (why, *saved, str(self.output), "new plan"):
+                            self.assertIn(part, refused["message"])
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
 
     def test_the_prompt_says_when_an_edit_changes_the_shape(self) -> None:
         self.image.write_bytes(png(1600, 900))

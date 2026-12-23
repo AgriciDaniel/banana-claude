@@ -378,6 +378,13 @@ def _authorize(
         )
     except approval_gate.GateError as exc:
         error = f"{exc}. Nothing was sent."
+        if now["saved"] and exc.code != approval_gate.EXIT_NOT_APPROVED:
+            error += (
+                f" Already paid and saved in {plan['output_directory']}: "
+                f"{_names(now['saved'])}. Show the person first. Only if they want to "
+                "pay for another one, make a new plan. It lists the picture under "
+                "earlier_results."
+            )
         raise approval_gate.GateError(error, exc.code) from exc
 
 
@@ -393,6 +400,8 @@ def approve_or_exit(plan_id: str, plan: dict[str, Any]) -> str:
                 "Otherwise the person runs this in their own terminal window: "
                 f"{gate_command('approve', plan_id)}"
             )
+        else:
+            error += " For a new plan, run the same command again without --plan."
         print(
             json.dumps(
                 {"status": "refused", "network_called": False, "error": error}, indent=2
@@ -459,11 +468,7 @@ def approve_tool_call(plan_id: str, ticket: str | None, plan: dict[str, Any]) ->
             )
         else:
             code = "approval_refused"
-            next_step = (
-                "Make a new plan with the plan tool and show it to the person. If a "
-                "picture of the same request was saved meanwhile, that plan names it "
-                "under earlier_results."
-            )
+            next_step = "Make a new plan with the plan tool and show it to the person."
         raise BananaError(
             code,
             f"{exc} {next_step}",
