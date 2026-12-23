@@ -17,6 +17,8 @@ from pathlib import Path
 
 from tests._support import ROOT
 
+from banana_core import LARGE_IMAGE_TIMEOUT_SECONDS, load_catalog
+
 VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))[
     "version"
 ]
@@ -258,6 +260,24 @@ class RepositoryContractTests(unittest.TestCase):
             mcp["env"]["GEMINI_API_KEY"], "${user_config.google_ai_api_key}"
         )
         self.assertNotIn("npx", json.dumps(mcp).lower())
+
+    def test_the_server_may_run_as_long_as_the_longest_portfolio(self) -> None:
+        """Claude Code gives up on a silent stdio call after 30 minutes by default.
+
+        One worker sends the requests of a portfolio one after the other.
+        """
+        server = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+        limit = load_catalog()["portfolio_limit"]
+        longest = limit * LARGE_IMAGE_TIMEOUT_SECONDS * 1000
+        self.assertGreater(server["mcpServers"]["banana"].get("timeout", 0), longest)
+
+    def test_the_skill_says_what_happens_to_a_long_call(self) -> None:
+        """After two minutes the call goes to the background and is still paid."""
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        for part in ("two minutes", "background", "`/tasks`", "do not plan it again"):
+            self.assertIn(part, text)
 
     def test_the_way_back_names_the_commands_and_the_preset_limit(self) -> None:
         for name in (".github/releases/v4.0.0.md", "docs/guide.md"):

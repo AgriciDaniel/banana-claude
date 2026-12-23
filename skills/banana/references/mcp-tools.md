@@ -139,6 +139,11 @@ Each call can cost money and sends the prompt and the pictures to Google.
 
 ## What comes back
 
+* A call that takes more than two minutes goes to the background, and the result
+  comes when it ends. The server may stay silent for 100 minutes, enough for nine
+  slow pictures one after the other
+  ([Claude Code](https://code.claude.com/docs/en/mcp#automatic-backgrounding-of-long-tool-calls),
+  read on 2026-12-23).
 * One attempt for each picture in the approved plan, with no automatic retry.
 * All pictures of the answer are saved, each with a private sidecar file. Check
   every one. The number can differ from the plan.

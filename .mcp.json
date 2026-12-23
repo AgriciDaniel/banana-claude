@@ -8,7 +8,8 @@
       ],
       "env": {
         "GEMINI_API_KEY": "${user_config.google_ai_api_key}"
-      }
+      },
+      "timeout": 6000000
     }
   }
 }
