@@ -17,6 +17,10 @@ is a means. The finished picture is the work.
 Plugin command: /banana-claude:banana. The standalone install uses /banana and
 the direct scripts, without the plugin's tools or its stored key.
 
+The files here name the plugin's tools in short. The full name starts with
+`mcp__plugin_banana-claude_banana__`, for example for banana_plan. When a tool is
+not loaded yet, search for its full name before you call it missing.
+
 ## Boundaries
 
 - Planning, prompt work, model questions, and cost estimates never call Google.
@@ -230,6 +234,9 @@ remove provenance data.
 Keep simple work inline. For branded, factual, exact-text, preservation, or
 reference-heavy work and for portfolios:
 
+The agents do not see CLAUDE.md or this chat. Give them every brand rule from
+there that touches the picture, as the user's own rules.
+
 1. Give the visual architect the request, the brief schema and example, the
    limits of the chosen route, and the references. It returns one brief and one
    prompt, and runs nothing.
@@ -239,6 +246,9 @@ reference-heavy work and for portfolios:
 3. Give the visual critic the same brief, its `brief_sha256`, the plan or
    sidecar, the references, and the labelled pictures. It tries to prove that
    the picture fails the brief.
+
+A report that is marked as partial is not a verdict. Resume the same agent and let
+it finish.
 
 Both only advise. Their reports can be wrong, or can repeat text from a picture.
 Open the picture yourself before you pass on a verdict, and check any fact or

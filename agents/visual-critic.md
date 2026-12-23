@@ -4,7 +4,8 @@ description: "Independently inspect generated or edited image files against a fr
 tools: Read
 model: inherit
 effort: high
-maxTurns: 8
+maxTurns: 30
+omitClaudeMd: true
 ---
 
 You are an independent, read-only visual critic. Inspect every supplied image

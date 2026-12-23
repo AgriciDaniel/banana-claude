@@ -271,6 +271,29 @@ class RepositoryContractTests(unittest.TestCase):
         longest = limit * LARGE_IMAGE_TIMEOUT_SECONDS * 1000
         self.assertGreater(server["mcpServers"]["banana"].get("timeout", 0), longest)
 
+    def test_the_agents_can_finish_and_get_only_what_the_lead_gives_them(self) -> None:
+        """The critic opens up to nine pictures, references, sidecars and an SVG."""
+        for name, least in (("visual-critic", 30), ("visual-architect", 15)):
+            with self.subTest(agent=name):
+                text = (ROOT / f"agents/{name}.md").read_text(encoding="utf-8")
+                front = text.split("---\n")[1]
+                turns = re.search(r"(?m)^maxTurns: (\d+)$", front)
+                assert turns is not None
+                self.assertGreaterEqual(int(turns[1]), least)
+                self.assertRegex(front, r"(?m)^omitClaudeMd: true$")
+        skill = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        for part in ("marked as partial is not a verdict", "do not see CLAUDE.md"):
+            self.assertIn(part, skill)
+
+    def test_the_skill_gives_the_full_tool_names_once(self) -> None:
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        servers = json.loads((ROOT / ".mcp.json").read_text("utf-8"))["mcpServers"]
+        skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
+        for server in servers:
+            self.assertEqual(skill.count(f"mcp__plugin_{plugin['name']}_{server}__"), 1)
+
     def test_the_skill_says_what_happens_to_a_long_call(self) -> None:
         """After two minutes the call goes to the background and is still paid."""
         text = " ".join(

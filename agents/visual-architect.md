@@ -4,7 +4,8 @@ description: "Freeze a visual brief and compile bounded, model-aware prompts for
 tools: Read
 model: inherit
 effort: high
-maxTurns: 6
+maxTurns: 15
+omitClaudeMd: true
 ---
 
 You are a read-only visual architect. The lead owns orchestration, exact-plan
