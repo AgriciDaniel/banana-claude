@@ -121,8 +121,14 @@ beside the picture. They are not fields of Google's API and do not lock identity
 The alias and the authority statement stay out of the prompt.
 `prompt-engineering.md` explains how to write them.
 
-Banana accepts PNG, JPEG, and WebP, 20 MB for all references together. Both limits
-are ours. Google also accepts other formats and up to 100 MB per request.
+Banana accepts PNG, JPEG, WebP, HEIC, and HEIF, 20 MB for all references together.
+Both limits are ours. Google also accepts other formats and up to 100 MB per request.
+
+HEIC, the format of iPhone photos, is on Google's
+[list of input types](https://aistudio.google.com/api-reference/interactions-api/create-interaction),
+read on 2026-12-23. No live test has been made here. Banana does not read its width
+and height, so an edit of one needs a ratio. Do not count on Claude to open a HEIC
+file: ask for a JPEG copy when the result has to be compared with the source.
 
 ## Video input
 

@@ -210,6 +210,16 @@ MIME_BY_SUFFIX = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
+# What Google takes as an input picture, read on 2026-12-23:
+# https://aistudio.google.com/api-reference/interactions-api/create-interaction
+REFERENCE_MIME_BY_SUFFIX = {
+    **MIME_BY_SUFFIX,
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+}
+HEIF_BRANDS = frozenset(
+    {b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1"}
+)
 EXTENSION_BY_MIME = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -681,6 +691,8 @@ def _matches_image_signature(data: bytes, mime_type: str) -> bool:
         return data.startswith(b"\xff\xd8\xff")
     if mime_type == "image/webp":
         return len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+    if mime_type in {"image/heic", "image/heif"}:
+        return data[4:8] == b"ftyp" and data[8:12] in HEIF_BRANDS
     return False
 
 
@@ -788,6 +800,7 @@ def _reference_input(value: str | Path | dict[str, Any]) -> dict[str, Any]:
 def validate_references(
     values: Iterable[str | Path | dict[str, Any]],
     limits: dict[str, Any],
+    mime_by_suffix: dict[str, str] = REFERENCE_MIME_BY_SUFFIX,
 ) -> list[dict[str, Any]]:
     raw_values = list(values)
     total_limit = int(limits.get("banana_policy_total", 0))
@@ -817,13 +830,16 @@ def validate_references(
             raise BananaError(
                 "reference_not_found", f"Reference image not found: {path}"
             )
-        mime_type = MIME_BY_SUFFIX.get(path.suffix.lower())
+        mime_type = mime_by_suffix.get(path.suffix.lower())
         if not mime_type:
+            accepted = dict.fromkeys(
+                name.removeprefix("image/").upper().replace("WEBP", "WebP")
+                for name in mime_by_suffix.values()
+            )
             raise BananaError(
                 "unsupported_reference_type",
                 f"Unsupported reference image type: {path.suffix or '(none)'}. "
-                "Use PNG, JPEG, or WebP. Convert the picture first, for example "
-                "export a HEIC photo as JPEG.",
+                f"Use one of these, or convert the picture first: {', '.join(accepted)}.",
             )
         remaining_bytes = MAX_INLINE_BYTES - total_bytes
         try:
@@ -890,6 +906,7 @@ def validate_reference_paths(
                 "styles": limit,
             },
         },
+        MIME_BY_SUFFIX,
     )
 
 
@@ -1477,8 +1494,9 @@ def build_plan(
         if source_size is None:
             raise BananaError(
                 "aspect_ratio_required",
-                "The width and height of the source picture could not be read. Give the "
-                "aspect_ratio of the edit.",
+                "The width and height of the source picture could not be read, as with "
+                "every HEIC file. Give the aspect_ratio of the edit, for example 3:4 "
+                "for an upright phone photo.",
             )
         ratio = min(info["aspect_ratios"], key=partial(_ratio_distance, source_size))
     aspect_ratio_note = None

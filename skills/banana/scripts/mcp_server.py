@@ -68,7 +68,12 @@ MAX_SETTING_LENGTH = 128
 REFERENCE_ITEM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_LENGTH},
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_PATH_LENGTH,
+            "description": "PNG, JPEG, WebP, HEIC, or HEIF. A relative path starts at the project folder.",
+        },
         "disclosure_alias": {
             "type": "string",
             "minLength": 1,
@@ -399,7 +404,7 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
     "output_dir": {
         "type": "string",
         "maxLength": MAX_PATH_LENGTH,
-        "description": "Folder for the pictures. Leave it out for the default folder.",
+        "description": "Folder for the pictures. A relative path starts at the project folder. Leave it out for the default folder.",
     },
     "label": {
         "type": "string",
@@ -908,6 +913,54 @@ def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
         )
 
 
+def _from_project(path: str) -> str:
+    """A relative path starts at the project, wherever this server was started."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not project or not path.strip() or path.startswith("~"):
+        return path
+    return os.path.join(project, path)
+
+
+def _with_project_paths(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The same arguments, a copy, for the plan and for the paid call."""
+    changed = dict(arguments)
+    for field in ("output_dir", "image", "output", "font_file"):
+        if field in changed:
+            changed[field] = _from_project(changed[field])
+    for field, key in (
+        ("references", "path"),
+        ("layers", "path"),
+        ("layers", "font_file"),
+    ):
+        if field in changed:
+            changed[field] = [
+                {**item, key: _from_project(item[key])} if key in item else item
+                for item in changed[field]
+            ]
+    return changed
+
+
+def _models_answer() -> dict[str, Any]:
+    """The catalog without its evidence, which only a check of the facts needs."""
+
+    def facts(entry: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in entry.items() if k != "evidence_claim_ids"}
+
+    catalog = {
+        key: value
+        for key, value in load_catalog().items()
+        if key not in {"claim_ledger", "catalog_field_provenance", "sources"}
+    }
+    for group in ("api_profiles", "models"):
+        catalog[group] = {name: facts(item) for name, item in catalog[group].items()}
+    catalog["provider_policies"] = facts(catalog["provider_policies"])
+    catalog["sources"] = (
+        "Google's documentation, read on verified_on. The page of each fact is in "
+        "references/models.json of the banana skill."
+    )
+    return catalog
+
+
 def _single_request(arguments: dict[str, Any], operation: str) -> dict[str, Any]:
     """The keywords of build_plan and execute_image, the same for plan and call."""
     return {
@@ -953,8 +1006,9 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             arguments["approval_id"], arguments.get("approval_ticket"), plan
         )
 
+    arguments = _with_project_paths(arguments)
     if name == "banana_models":
-        return _text_result(load_catalog())
+        return _text_result(_models_answer())
     if name == "banana_plan":
         operation = arguments.get("operation", "generate")
         plan = build_plan(**_single_request(arguments, operation))

@@ -1341,6 +1341,62 @@ class PlanTests(unittest.TestCase):
             self.assertIn("output.aspect_ratio must be 16:9", caught.exception.message)
             self.assertIn("pass aspect_ratio", caught.exception.message)
 
+    def test_a_phone_photo_in_heic_can_be_a_reference(self) -> None:
+        def heic(brand: bytes) -> bytes:
+            return b"\0\0\0\x18ftyp" + brand + b"\0\0\0\0mif1" + brand
+
+        with tempfile.TemporaryDirectory() as directory:
+            for name, brand, mime_type in (
+                ("a.heic", b"heic", "image/heic"),
+                ("b.HEIC", b"heix", "image/heic"),
+                ("c.heif", b"mif1", "image/heif"),
+            ):
+                with self.subTest(name=name):
+                    image = Path(directory) / name
+                    image.write_bytes(heic(brand))
+                    reference = provider_reference(image)
+                    request: dict[str, Any] = {
+                        "operation": "edit",
+                        "prompt": "change only the sky",
+                        "reference_paths": [reference],
+                        "visual_brief": brief_for_references(
+                            [reference], aspect_ratio="3:4"
+                        ),
+                    }
+                    # Its width and height are not read, so nothing is guessed.
+                    self.assert_code(
+                        "aspect_ratio_required", partial(build_plan, **request)
+                    )
+                    plan = build_plan(**request, aspect_ratio="3:4")
+                    payload = build_interaction_payload("change only the sky", plan)
+                    (sent,) = [i for i in payload["input"] if i["type"] == "image"]
+                    self.assertEqual(sent["mime_type"], mime_type)
+                    self.assertEqual(plan["references"][0]["mime_type"], mime_type)
+            for name, data in (
+                ("renamed.heic", PNG_1X1),
+                ("video.heic", heic(b"isom")),
+                ("short.heic", b"\0\0\0\x18ftyp"),
+                ("photo.png", heic(b"heic")),
+            ):
+                with self.subTest(name=name):
+                    image = Path(directory) / name
+                    image.write_bytes(data)
+                    self.assert_code(
+                        "invalid_reference_signature",
+                        partial(
+                            build_plan,
+                            operation="edit",
+                            prompt="p",
+                            reference_paths=[provider_reference(image)],
+                        ),
+                    )
+            # Browsers do not show HEIC, so the local typesetting still refuses it.
+            image = Path(directory) / "a.heic"
+            self.assert_code(
+                "unsupported_reference_type",
+                partial(validate_reference_paths, [image], 1),
+            )
+
     def test_a_cutout_is_an_edit_with_a_transparent_background(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "scene.png"

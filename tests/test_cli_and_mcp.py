@@ -1143,6 +1143,102 @@ class McpTests(unittest.TestCase):
         self.assertEqual(summary["image_output_rate_usd"], 0.0336)
         self.assertIsNone(summary["video_url_paid_attempt_warning"])
 
+    def test_banana_models_answers_without_the_evidence(self) -> None:
+        """The whole file is 33 KB, a third of it about sources."""
+        result = call_tool("banana_models", {})
+        text = result["content"][0]["text"]
+        answer, catalog = json.loads(text), load_catalog()
+        self.assertLess(len(text), 16_000)
+        self.assertNotIn("claim", text.replace("claim_ledger", ""))
+        for name, model in catalog["models"].items():
+            facts = {k: v for k, v in model.items() if k != "evidence_claim_ids"}
+            self.assertEqual(answer["models"][name], facts)
+        for field in (
+            "verified_on",
+            "default_model",
+            "portfolio_limit",
+            "retired_model_ids",
+        ):
+            self.assertEqual(answer[field], catalog[field])
+        self.assertIn("references/models.json", answer["sources"])
+        # The catalog itself keeps them. The planner and the weekly check read it.
+        self.assertIn("claims", load_catalog()["claim_ledger"])
+        self.assertIn(
+            "evidence_claim_ids", load_catalog()["models"][answer["default_model"]]
+        )
+
+    def test_relative_paths_start_at_the_project_folder(self) -> None:
+        """Claude Code can start the server in another folder than the project."""
+        with tempfile.TemporaryDirectory() as directory, private_gate():
+            project = Path(directory).resolve() / "project"
+            (project / "in").mkdir(parents=True)
+            (project / "in/photo.png").write_bytes(PNG_1X1)
+            reference = {
+                "path": "in/photo.png",
+                "disclosure_alias": "photo",
+                "role": "object",
+                "purpose": "keep the shape",
+            }
+            brief_reference = {k: v for k, v in reference.items() if k != "path"}
+            brief = visual_brief(
+                references=[
+                    {
+                        **brief_reference,
+                        "subject_id": None,
+                        "authority": reference_authority(),
+                    }
+                ]
+            )
+            arguments = {
+                "prompt": "Change the sky",
+                "references": [reference],
+                "visual_brief": brief,
+                "output_dir": "out",
+            }
+            layers = [
+                {
+                    "type": "image",
+                    "path": "in/photo.png",
+                    **{"x": 0, "y": 0, "width": 1, "height": 1},
+                }
+            ]
+            with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project)}):
+                planned = call_tool("banana_plan", {**arguments, "operation": "edit"})
+                portfolio = call_tool(
+                    "banana_portfolio_plan",
+                    {
+                        "prompts": ["p"],
+                        "models": [load_catalog()["default_model"]],
+                        **{k: v for k, v in arguments.items() if k != "prompt"},
+                    },
+                )
+                typeset = call_tool(
+                    "banana_typeset",
+                    {"image": "in/photo.png", "layers": layers, "output": "out/a.svg"},
+                )
+            for result in (planned, portfolio):
+                self.assertFalse(result["isError"])
+                plan = json.loads(result["content"][0]["text"])
+                self.assertEqual(plan["output_directory"], str(project / "out"))
+                self.assertNotIn("OUTSIDE", plan["approval"]["summary"])
+            self.assertEqual(
+                json.loads(typeset["content"][0]["text"])["path"],
+                str(project / "out/a.svg"),
+            )
+            # The request that came in is not changed.
+            self.assertEqual(reference["path"], "in/photo.png")
+            self.assertEqual(layers[0]["path"], "in/photo.png")
+
+    def test_other_paths_stay_as_they_are(self) -> None:
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/project"}):
+            for path in ("/other/a.png", "~/a.png", "", " "):
+                self.assertEqual(mcp_server._from_project(path), path)
+            self.assertEqual(
+                mcp_server._from_project("a.png"), os.path.join("/project", "a.png")
+            )
+            os.environ.pop("CLAUDE_PROJECT_DIR")
+            self.assertEqual(mcp_server._from_project("a.png"), "a.png")
+
     def test_mcp_cost_logging_never_persists_raw_interaction_id(self) -> None:
         raw_identifier = "synthetic-mcp-interaction-id-never-persist"
         expected_digest = hashlib.sha256(raw_identifier.encode()).hexdigest()

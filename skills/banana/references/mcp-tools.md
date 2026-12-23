@@ -13,9 +13,9 @@ Contents: [Free tools](#free-tools) · [Paid tools](#paid-tools) ·
 
 ### `banana_models`
 
-Returns the checked-in `models.json` catalog: model IDs, status, sizes, limits,
-prices, the date each fact was checked, and its source. Use it for every question
-about models and prices.
+Returns the model catalog: model IDs, status, sizes, limits, prices, and the date on
+which the facts were checked. Use it for every question about models and prices. The
+Google page of each fact is only in `models.json`, under `claim_ledger`.
 
 ### `banana_plan`
 
@@ -43,7 +43,7 @@ Important inputs:
 | `previous_interaction_id` | Stored continuation ID |
 | `web_search` / `image_search` | Model-specific grounding |
 | `store` | Interactions retention and continuation; Banana explicitly sends false by default, while Google's provider default is true |
-| `output_dir` / `mime_type` / `label` | Bound output destination and naming |
+| `output_dir` / `mime_type` / `label` | Bound output destination and naming. Relative paths, also of references, start at the project folder |
 | `record_prompt` | Raw-prompt sidecar opt-in, false by default |
 
 Reference `role` is one of `object`, `character`, or `style`. The required
