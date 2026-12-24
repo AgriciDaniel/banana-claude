@@ -157,7 +157,7 @@ private media, or full environment dumps.
 
 MIT License, see [LICENSE](LICENSE).
 
-Built by [Agrici Daniel](https://agricidaniel.com/about), AI Workflow Architect.
+By [Agrici Daniel](https://agricidaniel.com/about), Open-Source AI Marketing Builder.
 
 [Blog](https://agricidaniel.com/blog) ·
 [AI Marketing Hub](https://www.skool.com/ai-marketing-hub) ·
