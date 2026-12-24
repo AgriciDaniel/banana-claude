@@ -327,13 +327,56 @@ class RepositoryContractTests(unittest.TestCase):
     def test_claude_code_range_and_text_floor_are_the_same_number(self) -> None:
         plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
         stated = plugin.get("engines", {}).get("claude-code", "")
-        for name in ("README.md", "docs/guide.md", ".claude-plugin/plugin.json"):
+        for name in (
+            "README.md",
+            "docs/guide.md",
+            ".claude-plugin/plugin.json",
+            # Only the notes of this version. Earlier ones keep their own floor.
+            f".github/releases/v{VERSION}.md",
+        ):
             with self.subTest(file=name):
                 text = (ROOT / name).read_text(encoding="utf-8")
                 floors = re.findall(
                     r"Claude Code (\d+\.\d+\.\d+)(?:\+| or newer)", text
                 )
                 self.assertEqual(re.findall(r"\d+(?:\.\d+)+", stated), floors)
+
+    def test_docs_say_the_same_about_an_older_claude_code(self) -> None:
+        """Some older versions refuse the plugin, others load it unchecked."""
+
+        def flat(name: str) -> str:
+            return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+        section = "if-your-claude-code-is-older"
+        self.assertIn("### If your Claude Code is older ", flat("docs/guide.md"))
+        for name, link, part in (
+            (
+                "README.md",
+                f"[An older Claude Code](docs/guide.md#{section}) is not supported.",
+                "In bypass mode, or with `claude -p`, there is no prompt: the call is "
+                "refused until you approve it in your own terminal window.",
+            ),
+            (
+                f".github/releases/v{VERSION}.md",
+                f"[Which versions](../../docs/guide.md#{section})",
+                "Banana does not load or the prompt can be missing",
+            ),
+        ):
+            with self.subTest(file=name):
+                text = flat(name)
+                self.assertIn(link, text)
+                self.assertIn(part, text)
+                # Not a normal way to pay, as bypass mode and `claude -p` are.
+                self.assertNotIn("an older Claude Code there is no prompt", text)
+                self.assertNotIn("Older versions need the terminal command", text)
+        # The guide names the last version that refuses: the one before the floor.
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        major, minor, patch = re.findall(r"\d+", plugin["engines"]["claude-code"])
+        self.assertIn(
+            f"Claude Code 2.1.323 to {major}.{minor}.{int(patch) - 1} does not "
+            "install, update, or load Banana",
+            flat("docs/guide.md"),
+        )
 
     def test_claude_code_range_refuses_every_version_without_the_repairs(self) -> None:
         """`claude plugin validate --strict` also accepts `*` and `>=2.1.0`."""

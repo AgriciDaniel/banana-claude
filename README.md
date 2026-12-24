@@ -99,8 +99,9 @@ capabilities and pricing.
 
 The plugin installs disabled, because making pictures costs money.
 
-In bypass mode, with `claude -p`, or with an older Claude Code there is no
+In bypass mode, or with `claude -p`, there is no
 prompt: the call is refused until you approve it in your own terminal window.
+[An older Claude Code](docs/guide.md#if-your-claude-code-is-older) is not supported.
 
 This stops a mistaken agent, not one that is told to get past it. Read the prompt
 before you say yes, and keep `python3`, `bash`, and `script` off your allow list.
