@@ -17,6 +17,8 @@ from pathlib import Path
 
 from tests._support import ROOT
 
+from banana_core import LARGE_IMAGE_TIMEOUT_SECONDS, load_catalog
+
 VERSION = json.loads((ROOT / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))[
     "version"
 ]
@@ -258,6 +260,173 @@ class RepositoryContractTests(unittest.TestCase):
             mcp["env"]["GEMINI_API_KEY"], "${user_config.google_ai_api_key}"
         )
         self.assertNotIn("npx", json.dumps(mcp).lower())
+
+    def test_the_server_may_run_as_long_as_the_longest_portfolio(self) -> None:
+        """Claude Code gives up on a silent stdio call after 30 minutes by default.
+
+        One worker sends the requests of a portfolio one after the other.
+        """
+        server = json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8"))
+        limit = load_catalog()["portfolio_limit"]
+        longest = limit * LARGE_IMAGE_TIMEOUT_SECONDS * 1000
+        self.assertGreater(server["mcpServers"]["banana"].get("timeout", 0), longest)
+
+    def test_the_agents_can_finish_and_get_only_what_the_lead_gives_them(self) -> None:
+        """The critic opens up to nine pictures, references, sidecars and an SVG."""
+        for name, least in (("visual-critic", 30), ("visual-architect", 15)):
+            with self.subTest(agent=name):
+                text = (ROOT / f"agents/{name}.md").read_text(encoding="utf-8")
+                front = text.split("---\n")[1]
+                turns = re.search(r"(?m)^maxTurns: (\d+)$", front)
+                assert turns is not None
+                self.assertGreaterEqual(int(turns[1]), least)
+                self.assertRegex(front, r"(?m)^omitClaudeMd: true$")
+        skill = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        for part in ("marked as partial is not a verdict", "do not see CLAUDE.md"):
+            self.assertIn(part, skill)
+
+    def test_one_claude_code_floor_that_its_changelog_supports(self) -> None:
+        """The oldest version is the newest repair that the approval prompt needs."""
+        guide = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
+        reasons = guide.split("### Why this Claude Code version", 1)[-1]
+        reasons = reasons.split("\n## ", 1)[0]
+        rows = re.findall(r'(?m)^\| 2\.1\.(\d+) \| "[^|]+" \| [^|]+ \|$', reasons)
+        self.assertEqual(rows, ["211", "314", "321", "326", "336"])
+        self.assertIn(
+            "https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md", reasons
+        )
+        self.assertRegex(reasons, r"read on 20\d\d-\d\d-\d\d")
+        # The changelog and the release notes keep what was true for their version.
+        for name in (
+            "README.md",
+            "docs/guide.md",
+            ".claude-plugin/plugin.json",
+            ".claude-plugin/marketplace.json",
+        ):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                floors = re.findall(
+                    r"Claude Code (\d+\.\d+\.\d+)(?:\+| or newer)", text
+                )
+                self.assertEqual(floors, [f"2.1.{max(rows, key=int)}"])
+
+    def test_plugin_json_states_a_claude_code_range(self) -> None:
+        """Claude Code checks `engines` from 2.1.323 on. See the guide for sources."""
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        self.assertEqual(list(plugin.get("engines", {})), ["claude-code"])
+        # In an entry the field makes 2.0.15 to 2.1.75 reject the whole marketplace,
+        # and it would also apply to earlier releases, which have no range.
+        market = json.loads(
+            (ROOT / ".claude-plugin/marketplace.json").read_text("utf-8")
+        )
+        for entry in market["plugins"]:
+            self.assertNotIn("engines", entry)
+
+    def test_claude_code_range_and_text_floor_are_the_same_number(self) -> None:
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        stated = plugin.get("engines", {}).get("claude-code", "")
+        for name in (
+            "README.md",
+            "docs/guide.md",
+            ".claude-plugin/plugin.json",
+            # Only the notes of this version. Earlier ones keep their own floor.
+            f".github/releases/v{VERSION}.md",
+        ):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text(encoding="utf-8")
+                floors = re.findall(
+                    r"Claude Code (\d+\.\d+\.\d+)(?:\+| or newer)", text
+                )
+                self.assertEqual(re.findall(r"\d+(?:\.\d+)+", stated), floors)
+
+    def test_docs_say_the_same_about_an_older_claude_code(self) -> None:
+        """Some older versions refuse the plugin, others load it unchecked."""
+
+        def flat(name: str) -> str:
+            return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+        section = "if-your-claude-code-is-older"
+        self.assertIn("### If your Claude Code is older ", flat("docs/guide.md"))
+        for name, link, part in (
+            (
+                "README.md",
+                f"[An older Claude Code](docs/guide.md#{section}) is not supported.",
+                "In bypass mode, or with `claude -p`, there is no prompt: the call is "
+                "refused until you approve it in your own terminal window.",
+            ),
+            (
+                f".github/releases/v{VERSION}.md",
+                f"[Which versions](../../docs/guide.md#{section})",
+                "Banana does not load or the prompt can be missing",
+            ),
+        ):
+            with self.subTest(file=name):
+                text = flat(name)
+                self.assertIn(link, text)
+                self.assertIn(part, text)
+                # Not a normal way to pay, as bypass mode and `claude -p` are.
+                self.assertNotIn("an older Claude Code there is no prompt", text)
+                self.assertNotIn("Older versions need the terminal command", text)
+        # The guide names the last version that refuses: the one before the floor.
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        major, minor, patch = re.findall(r"\d+", plugin["engines"]["claude-code"])
+        self.assertIn(
+            f"Claude Code 2.1.323 to {major}.{minor}.{int(patch) - 1} does not "
+            "install, update, or load Banana",
+            flat("docs/guide.md"),
+        )
+
+    def test_claude_code_range_refuses_every_version_without_the_repairs(self) -> None:
+        """`claude plugin validate --strict` also accepts `*` and `>=2.1.0`."""
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        stated = plugin.get("engines", {}).get("claude-code", "")
+        found = re.fullmatch(r">=(\d+)\.(\d+)\.(\d+)", stated)
+        assert found is not None, f"not one plain lower bound: {stated!r}"
+        guide = (ROOT / "docs/guide.md").read_text(encoding="utf-8")
+        repairs = re.findall(r"(?m)^\| (\d+)\.(\d+)\.(\d+) \| \"", guide)
+        self.assertTrue(repairs)
+        for repair in repairs:
+            with self.subTest(repair=".".join(repair)):
+                self.assertGreaterEqual(
+                    tuple(map(int, found.groups())), tuple(map(int, repair))
+                )
+
+    def test_the_skill_says_where_the_ratio_comes_from(self) -> None:
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        self.assertIn("with a photo and a logo put the photo first", text)
+        self.assertIn("Name the ratio too: without one a continuation is 1:1", text)
+
+    def test_a_stopped_call_is_checked_before_a_retry(self) -> None:
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        self.assertNotIn("its picture is lost", text)
+        for part in (
+            "usually still finishes",
+            "`cost_tracker.py today`",
+            "`earlier_results`",
+            "An empty list proves nothing",
+        ):
+            self.assertIn(part, text)
+
+    def test_the_skill_gives_the_full_tool_names_once(self) -> None:
+        plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text("utf-8"))
+        servers = json.loads((ROOT / ".mcp.json").read_text("utf-8"))["mcpServers"]
+        skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
+        for server in servers:
+            self.assertEqual(skill.count(f"mcp__plugin_{plugin['name']}_{server}__"), 1)
+
+    def test_the_skill_says_what_happens_to_a_long_call(self) -> None:
+        """After two minutes the call goes to the background and is still paid."""
+        text = " ".join(
+            (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8").split()
+        )
+        for part in ("two minutes", "background", "`/tasks`", "do not plan it again"):
+            self.assertIn(part, text)
 
     def test_the_way_back_names_the_commands_and_the_preset_limit(self) -> None:
         for name in (".github/releases/v4.0.0.md", "docs/guide.md"):
@@ -940,6 +1109,24 @@ class RepositoryContractTests(unittest.TestCase):
                 self.assertTrue(blocks)
                 for _, block in blocks:
                     self.assertNotIn("${{", block)
+
+    def test_a_pull_request_into_a_release_branch_is_tested(self) -> None:
+        def triggers(name: str) -> str:
+            text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+            return text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+
+        pull_request = '  pull_request:\n    branches: [main, "release/**"]'
+        # A push still counts only on main and on a tag.
+        self.assertEqual(
+            triggers("validate.yml"),
+            f'  push:\n    branches: [main]\n    tags: ["v*"]\n{pull_request}',
+        )
+        self.assertEqual(triggers("risky-changes.yml"), pull_request)
+        # This one may write issues, so no pull request starts it.
+        self.assertEqual(
+            triggers("facts-check.yml"),
+            '  schedule:\n    - cron: "23 6 * * 1"\n  workflow_dispatch:',
+        )
 
     def test_validate_workflow_runs_every_gate(self) -> None:
         workflow = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")

@@ -1,6 +1,6 @@
 ---
 name: banana
-description: "Plan, generate, edit, compare, and review images with Google Gemini (Nano Banana) image models, with an exact plan and explicit approval before every paid call. Use when the user asks to create or edit an image, picture, photo, illustration, logo, thumbnail, poster, banner, product shot, mockup, character sheet, infographic, or diagram; keep a character or product consistent across images; add exact text to an image; or compare image models."
+description: "Plan, generate, edit, compare, and review images with Google Gemini (Nano Banana) image models, with an exact plan and explicit approval before every paid call. Use when the user asks to create or edit an image, picture, photo, illustration, logo, thumbnail, poster, banner, product shot, mockup, character sheet, infographic, or diagram; keep a character or product consistent across images; add exact text to an image; or compare image models. Not for data charts, SVG or HTML graphics, video, or only resizing a picture."
 argument-hint: "[advise|generate|edit|continue|portfolio|typeset|preset|cost|doctor] <request>"
 metadata:
   version: "4.0.0"
@@ -16,6 +16,10 @@ is a means. The finished picture is the work.
 
 Plugin command: /banana-claude:banana. The standalone install uses /banana and
 the direct scripts, without the plugin's tools or its stored key.
+
+The files here name the plugin's tools in short. The full name starts with
+`mcp__plugin_banana-claude_banana__`, for example for banana_plan. When a tool is
+not loaded yet, search for its full name before you call it missing.
 
 ## Boundaries
 
@@ -113,8 +117,11 @@ not what should be absent. Two sentences can be enough. Add short LOCKS, EXACT
 COPY, or EDIT DELTA lines only for hard limits, and a safe-area line when the
 layout needs one. Ratio and size are parameters, so keep them out of the
 prompt. Keep the user's own useful words. For an edit, state the change, the
-target, how it blends in, and what stays untouched. If repeated edits damage
-the picture, start again from the original.
+target, how it blends in, and what stays untouched. Leave the ratio out unless
+the user wants another shape: the edit then keeps the shape of its source. The
+source is the first reference that is not a style, so with a photo and a logo put
+the photo first. If
+repeated edits damage the picture, start again from the original.
 
 ## Choose the model
 
@@ -141,6 +148,8 @@ possible.
    - Plugin: call banana_plan.
    - Standalone: run generate.py or edit.py with the final arguments. It prints
      the plan and exits 3, which means "needs approval".
+   - When `key_configured` is false, pass on `key_note` and wait for the user to
+     set the key. Never ask for the key in the chat.
 3. Show the plan. Lead with four lines:
    - **Picture:** the exact prompt, or its first sentence with the full text
      right below.
@@ -162,9 +171,26 @@ possible.
      `approve` command from the plan and ask them to run it in their own
      terminal window, not with `!` in this chat. Then make the same tool call,
      or run the `run` command from the plan.
-   - A picture can take 5 minutes, at 4K and 8K up to 10. Run the `run` command
-     with the longest Bash timeout (600000) or in the background. A stopped call
-     can still be billed.
+   - A picture can take 5 minutes, at 4K and 8K up to 10. After two minutes
+     Claude Code moves the tool call to the background and `/tasks` lists it. Tell
+     the user, wait for the result, and do not plan it again.
+   - A call that the user stops in `/tasks` usually still finishes: you get no
+     answer, but it is billed and the picture is saved. Closing the session can
+     lose a paid picture. Before any new plan after a call without an answer:
+     1. Look in the output folder of the plan for a `banana_*` picture that is
+        newer than the call.
+     2. Run `cost_tracker.py today`. It lists the last paid answers of this day in
+        UTC, with their time.
+     3. Plan again, and read `earlier_results`. `saved` holds pictures of the same
+        request, and the permission prompt says ALREADY PAID AND SAVED. `similar`
+        holds pictures of older versions that may be the same. Show the picture
+        before you ask for another payment. An empty list proves
+        nothing: a request that was cut off leaves no trace on this computer. Then
+        ask the user to look at https://aistudio.google.com/spend first.
+   - Several takes of one request go one after the other: plan, approve, run, then
+     plan the next. A second plan that was approved before is refused.
+   - Run the `run` command with the longest Bash timeout (600000) or in the
+     background.
    - A no, or a refusal by the gate, ends the attempt. Do not look for another
      way. Ask what to change.
 6. Check every returned picture against the brief with
@@ -177,7 +203,7 @@ Use `store: true` only when the user wants to continue later and has accepted
 how long Google keeps the data; the plan states it. Plan with
 `operation: continue` and the returned `previous_interaction_id`
 (`--previous-interaction-id` in generate.py), the same storage choice, and the
-full settings. Write only the change, repeat the locks, and attach important
+full settings. Name the ratio too: without one a continuation is 1:1. Write only the change, repeat the locks, and attach important
 references again. Continuation helps consistency and does not guarantee it.
 
 ### Compare models or prompts
@@ -224,6 +250,9 @@ remove provenance data.
 Keep simple work inline. For branded, factual, exact-text, preservation, or
 reference-heavy work and for portfolios:
 
+The agents do not see CLAUDE.md or this chat. Give them every brand rule from
+there that touches the picture, as the user's own rules.
+
 1. Give the visual architect the request, the brief schema and example, the
    limits of the chosen route, and the references. It returns one brief and one
    prompt, and runs nothing.
@@ -233,6 +262,9 @@ reference-heavy work and for portfolios:
 3. Give the visual critic the same brief, its `brief_sha256`, the plan or
    sidecar, the references, and the labelled pictures. It tries to prove that
    the picture fails the brief.
+
+A report that is marked as partial is not a verdict. Resume the same agent and let
+it finish.
 
 Both only advise. Their reports can be wrong, or can repeat text from a picture.
 Open the picture yourself before you pass on a verdict, and check any fact or

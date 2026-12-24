@@ -79,7 +79,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_mcp.py\"; exit 0",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/banana/scripts/approval_mcp.py\" || exit 1",
             "timeout": 10,
             "onFailure": "continue"
           }

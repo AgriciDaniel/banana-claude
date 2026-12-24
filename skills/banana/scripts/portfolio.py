@@ -29,8 +29,10 @@ from banana_core import (
     api_key_from_env,
     build_plan,
     build_reference_specs,
+    earlier_results,
     execute_validated_plan,
     get_model,
+    key_status,
     load_catalog,
     load_visual_brief_file,
     output_directory,
@@ -378,7 +380,11 @@ def public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
 def checked_public_portfolio_plan(plan: dict[str, Any]) -> dict[str, Any]:
     """Check that the output can be published, then return the public plan."""
     preflight_output_publication(plan["output_directory"])
-    return public_portfolio_plan(plan)
+    return {
+        **key_status(),
+        **public_portfolio_plan(plan),
+        "earlier_results": earlier_results(item["plan"] for item in plan["items"]),
+    }
 
 
 def execute_portfolio(

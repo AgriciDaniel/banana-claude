@@ -68,7 +68,12 @@ MAX_SETTING_LENGTH = 128
 REFERENCE_ITEM_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
-        "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH_LENGTH},
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": MAX_PATH_LENGTH,
+            "description": "PNG, JPEG, WebP, HEIC, or HEIF. A relative path starts at the project folder.",
+        },
         "disclosure_alias": {
             "type": "string",
             "minLength": 1,
@@ -148,6 +153,7 @@ VISUAL_BRIEF_REFERENCE_SCHEMA: dict[str, Any] = {
 
 VISUAL_BRIEF_SCHEMA: dict[str, Any] = {
     "type": "object",
+    "description": "The frozen brief that the user accepted. Needed for an edit, references, Search, a video, a continuation, and a portfolio. Its output and references must match the request.",
     "properties": {
         "schema_version": {"const": "banana.visual-brief.v1"},
         "goal": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -239,6 +245,7 @@ VISUAL_BRIEF_SCHEMA: dict[str, Any] = {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 4096,
+                    "description": "The size itself, such as 1K. Not auto.",
                 },
                 "mime_type": {
                     "type": "string",
@@ -352,31 +359,53 @@ COMMON_PLAN_PROPERTIES: dict[str, Any] = {
     "aspect_ratio": {
         "type": "string",
         "maxLength": MAX_SETTING_LENGTH,
-        "default": "1:1",
+        "description": "Width to height, one of the model's ratios in banana_models. Left out, an edit takes the ratio closest to its source, and everything else is 1:1. Repeat it in a continuation.",
     },
     "image_size": {
         "type": "string",
         "maxLength": MAX_SETTING_LENGTH,
         "default": "auto",
+        "description": "One of the model's sizes in banana_models. Sets the price. auto is 1K.",
     },
     "references": {
         "type": "array",
         "maxItems": 14,
         "items": REFERENCE_ITEM_SCHEMA,
         "default": [],
+        "description": "Pictures that are sent to Google. The source of an edit is the first one that is not a style.",
     },
     "visual_brief": VISUAL_BRIEF_SCHEMA,
-    "thinking_level": {"type": "string", "enum": ["minimal", "medium", "high"]},
-    "web_search": {"type": "boolean", "default": False},
-    "image_search": {"type": "boolean", "default": False},
-    "store": {"type": "boolean", "default": False},
+    "thinking_level": {
+        "type": "string",
+        "enum": ["minimal", "medium", "high"],
+        "description": "Leave it out for the model's default. More thinking costs more.",
+    },
+    "web_search": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let the model search the web for current facts. Costs extra per query.",
+    },
+    "image_search": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let the model search for pictures as a reference. Costs extra per query.",
+    },
+    "store": {
+        "type": "boolean",
+        "default": False,
+        "description": "Let Google keep the request, needed only to continue the picture later.",
+    },
     "mime_type": {
         "type": "string",
         "enum": ["image/jpeg", "image/png"],
         "default": "image/jpeg",
         "description": "PNG only where the model supports it.",
     },
-    "output_dir": {"type": "string", "maxLength": MAX_PATH_LENGTH},
+    "output_dir": {
+        "type": "string",
+        "maxLength": MAX_PATH_LENGTH,
+        "description": "Folder for the pictures. A relative path starts at the project folder. Leave it out for the default folder.",
+    },
     "label": {
         "type": "string",
         "default": "image",
@@ -398,8 +427,16 @@ SINGLE_PLAN_PROPERTIES: dict[str, Any] = {
         "default": "auto",
         "description": "Transparent needs mime_type image/png and a model that supports it.",
     },
-    "video_url": {"type": "string", "maxLength": 2048},
-    "previous_interaction_id": {"type": "string", "maxLength": 512},
+    "video_url": {
+        "type": "string",
+        "maxLength": 2048,
+        "description": "Public YouTube link to make a picture from. Not every model takes one.",
+    },
+    "previous_interaction_id": {
+        "type": "string",
+        "maxLength": 512,
+        "description": "The id of a picture made with store true, to continue it. Plan it with operation continue.",
+    },
 }
 
 PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
@@ -408,12 +445,14 @@ PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
         "items": {"type": "string", "maxLength": MAX_PROMPT_CHARS},
         "minItems": 1,
         "maxItems": 3,
+        "description": "One prompt per variant. Each prompt runs on each model.",
     },
     "models": {
         "type": "array",
         "items": {"type": "string", "maxLength": MAX_SETTING_LENGTH},
         "minItems": 1,
         "maxItems": 3,
+        "description": "Model IDs from banana_models.",
     },
     **{
         name: COMMON_PLAN_PROPERTIES[name]
@@ -427,7 +466,13 @@ PORTFOLIO_PLAN_PROPERTIES: dict[str, Any] = {
             "record_prompt",
         )
     },
-    "workers": {"type": "integer", "minimum": 1, "maximum": 3, "default": 3},
+    "workers": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3,
+        "default": 3,
+        "description": "How many requests run at the same time.",
+    },
 }
 
 ADDED_BY_THE_PROMPT = "Added by the permission prompt. Never fill this in."
@@ -489,6 +534,7 @@ def tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "enum": ["generate", "edit", "continue"],
                         "default": "generate",
+                        "description": "edit for banana_edit, the other two for banana_generate.",
                     },
                 },
                 ["prompt"],
@@ -780,6 +826,68 @@ def _schema_value_matches(value: Any, schema: dict[str, Any]) -> bool:
     return True
 
 
+def _expected(schema: dict[str, Any]) -> str:
+    """Say in words what a schema takes."""
+    if "oneOf" in schema:
+        return " or ".join(_expected(item) for item in schema["oneOf"])
+    if "const" in schema:
+        return json.dumps(schema["const"])
+    if "enum" in schema:
+        return f"one of {', '.join(schema['enum'])}"
+    if "required" in schema:
+        return f"an object with {', '.join(schema['required'])}"
+    text = {
+        "array": "a list",
+        "boolean": "true or false",
+        "integer": "a whole number",
+        "number": "a number",
+        "object": "an object",
+        "string": "a string",
+    }[schema["type"]]
+    limits = [
+        f"{words} {schema[key]}{unit}"
+        for key, words, unit in (
+            ("minLength", "at least", " characters"),
+            ("maxLength", "at most", " characters"),
+            ("minItems", "at least", " items"),
+            ("maxItems", "at most", " items"),
+            ("minimum", "at least", ""),
+            ("exclusiveMinimum", "more than", ""),
+            ("maximum", "at most", ""),
+        )
+        if key in schema
+    ]
+    return f"{text}, {' and '.join(limits)}" if limits else text
+
+
+def _schema_problem(value: Any, schema: dict[str, Any], path: str = "") -> str:
+    """Name the first field that does not match. Never repeats what was sent."""
+    if schema.get("type") == "object" and isinstance(value, dict):
+        properties = schema["properties"]
+        if any(field not in properties for field in value):
+            known = [
+                field
+                for field, rules in properties.items()
+                if rules.get("description") != ADDED_BY_THE_PROMPT
+            ]
+            return (
+                f"{path or 'The call'} has a field that is not known. "
+                f"Known fields: {', '.join(known)}"
+            )
+        prefix = f"{path}." if path else ""
+        for field in schema.get("required", []):
+            if field not in value:
+                return f"{prefix}{field} is required"
+        for field, item in value.items():
+            if not _schema_value_matches(item, properties[field]):
+                return _schema_problem(item, properties[field], prefix + field)
+    if schema.get("type") == "array" and isinstance(value, list):
+        for index, item in enumerate(value):
+            if not _schema_value_matches(item, schema["items"]):
+                return _schema_problem(item, schema["items"], f"{path}[{index}]")
+    return f"{path or 'The call'} must be {_expected(schema)}"
+
+
 def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
     schema = next(
         (
@@ -801,8 +909,56 @@ def _validate_tool_arguments(name: str, arguments: dict[str, Any]) -> None:
                 )
         raise BananaError(
             "invalid_arguments",
-            "Tool arguments do not match the declared input schema.",
+            f"{_schema_problem(arguments, schema)}. Correct it and try again.",
         )
+
+
+def _from_project(path: str) -> str:
+    """A relative path starts at the project, wherever this server was started."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not project or not path.strip() or path.startswith("~"):
+        return path
+    return os.path.join(project, path)
+
+
+def _with_project_paths(arguments: dict[str, Any]) -> dict[str, Any]:
+    """The same arguments, a copy, for the plan and for the paid call."""
+    changed = dict(arguments)
+    for field in ("output_dir", "image", "output", "font_file"):
+        if field in changed:
+            changed[field] = _from_project(changed[field])
+    for field, key in (
+        ("references", "path"),
+        ("layers", "path"),
+        ("layers", "font_file"),
+    ):
+        if field in changed:
+            changed[field] = [
+                {**item, key: _from_project(item[key])} if key in item else item
+                for item in changed[field]
+            ]
+    return changed
+
+
+def _models_answer() -> dict[str, Any]:
+    """The catalog without its evidence, which only a check of the facts needs."""
+
+    def facts(entry: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in entry.items() if k != "evidence_claim_ids"}
+
+    catalog = {
+        key: value
+        for key, value in load_catalog().items()
+        if key not in {"claim_ledger", "catalog_field_provenance", "sources"}
+    }
+    for group in ("api_profiles", "models"):
+        catalog[group] = {name: facts(item) for name, item in catalog[group].items()}
+    catalog["provider_policies"] = facts(catalog["provider_policies"])
+    catalog["sources"] = (
+        "Google's documentation, read on verified_on. The page of each fact is in "
+        "references/models.json of the banana skill."
+    )
+    return catalog
 
 
 def _single_request(arguments: dict[str, Any], operation: str) -> dict[str, Any]:
@@ -811,7 +967,7 @@ def _single_request(arguments: dict[str, Any], operation: str) -> dict[str, Any]
         "operation": operation,
         "prompt": arguments["prompt"],
         "model": arguments.get("model"),
-        "aspect_ratio": arguments.get("aspect_ratio", "1:1"),
+        "aspect_ratio": arguments.get("aspect_ratio"),
         "image_size": arguments.get("image_size", "auto"),
         "reference_paths": arguments.get("references", []),
         "video_url": arguments.get("video_url"),
@@ -850,8 +1006,9 @@ def call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             arguments["approval_id"], arguments.get("approval_ticket"), plan
         )
 
+    arguments = _with_project_paths(arguments)
     if name == "banana_models":
-        return _text_result(load_catalog())
+        return _text_result(_models_answer())
     if name == "banana_plan":
         operation = arguments.get("operation", "generate")
         plan = build_plan(**_single_request(arguments, operation))
@@ -1234,6 +1391,10 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
             result = call_tool(tool_name, arguments)
         except BananaError as exc:
             result = _text_result(exc.as_dict(), is_error=True)
+        except OSError as exc:
+            result = _text_result(
+                _file_access_error(tool_name, exc).as_dict(), is_error=True
+            )
         except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
             result = _text_result(
                 BananaError(
@@ -1244,6 +1405,21 @@ def handle_message(message: dict[str, Any]) -> dict[str, Any] | None:
             )
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
     return _jsonrpc_error(request_id, -32601, "Method not found.")
+
+
+def _file_access_error(tool_name: str, error: OSError) -> BananaError:
+    """A file problem ends one call. Raised further it would end the server."""
+    message = (
+        "A file or folder could not be opened: "
+        f"{error.strerror or type(error).__name__}. Check the path and its "
+        "permissions, or choose another folder."
+    )
+    if tool_name in {"banana_generate", "banana_edit", "banana_portfolio_generate"}:
+        message += (
+            " Look at the spend page, https://aistudio.google.com/spend, before "
+            "another try: a request may have been sent."
+        )
+    return BananaError("file_access_failed", message)
 
 
 def main() -> int:

@@ -4,10 +4,12 @@ import base64
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,6 +36,38 @@ JPEG_1X1 = base64.b64decode(
     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=="
 )
 JPEG_1X1_B64 = base64.b64encode(JPEG_1X1).decode("ascii")
+
+
+def png(width: int, height: int) -> bytes:
+    """A real one-colour PNG of this size."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        checksum = zlib.crc32(kind + data)
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", checksum)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    pixels = zlib.compress(b"\0" * (height * (width + 1)))
+    parts = chunk(b"IHDR", header), chunk(b"IDAT", pixels), chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + b"".join(parts)
+
+
+def jpeg_header(
+    width: int, height: int, orientation: int | None = None, *, order: str = "<"
+) -> bytes:
+    """The start of a JPEG, as a phone writes it: EXIF first, then the frame.
+
+    `order` is "<" for EXIF with the byte order II and ">" for MM.
+    """
+    exif = b""
+    if orientation:
+        # Another field first, so that the reader has to look for the right one.
+        entries = struct.pack(f"{order}HHIHH", 0x0100, 3, 1, 5, 0)
+        entries += struct.pack(f"{order}HHIHH", 0x0112, 3, 1, orientation, 0)
+        mark = b"II" if order == "<" else b"MM"
+        tiff = mark + struct.pack(f"{order}HIH", 42, 8, 2) + entries + b"\0" * 4
+        exif = b"\xff\xe1" + struct.pack(">H", len(tiff) + 8) + b"Exif\0\0" + tiff
+    frame = struct.pack(">HBHHB", 11, 8, height, width, 1) + b"\1\x11\0"
+    return b"\xff\xd8" + exif + b"\xff\xc0" + frame + b"\xff\xd9"
 
 
 class FakeResponse:

@@ -32,8 +32,11 @@ Banana does not route these, and the planner names the default instead:
 - `gemini-3.1-flash-image-preview` and `gemini-3-pro-image-preview` shut down on
   2026-06-25, the Imagen 4 endpoints on 2026-08-17.
 
-Nano Banana 3 can also upscale, split a picture into layers, write layered SVG, and
-edit with a hard mask. This version of Banana does not offer those four.
+Nano Banana 3 also cuts a subject out of a photo onto real transparency. That is an
+edit with `background: "transparent"` and PNG output: see `post-processing.md`.
+
+It can also upscale, split a picture into layers, write layered SVG, and edit with a
+hard mask. This version of Banana does not offer those four.
 
 ## Which model
 
@@ -53,6 +56,11 @@ Nano Banana 3, Nano Banana 2.1, and Flash take 14 ratios: `1:1`, `1:4`, `1:8`,
 Pro and Lite take ten: `1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`,
 `16:9`, `21:9`. Google's Lite page says 14 but lists these ten, so Banana allows
 the ten.
+
+An edit without a ratio takes the one of its model that is closest to the source
+picture. Google does the same with the size of the input when a request names no
+ratio ([image guide](https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size),
+read on 2026-12-23). Banana always names the ratio, so that the plan shows it.
 
 `auto` means 1K. In a portfolio it means the common 1K size, so that size does not
 affect the comparison. `0.5K` is accepted as another name for `512`.
@@ -113,8 +121,14 @@ beside the picture. They are not fields of Google's API and do not lock identity
 The alias and the authority statement stay out of the prompt.
 `prompt-engineering.md` explains how to write them.
 
-Banana accepts PNG, JPEG, and WebP, 20 MB for all references together. Both limits
-are ours. Google also accepts other formats and up to 100 MB per request.
+Banana accepts PNG, JPEG, WebP, HEIC, and HEIF, 20 MB for all references together.
+Both limits are ours. Google also accepts other formats and up to 100 MB per request.
+
+HEIC, the format of iPhone photos, is on Google's
+[list of input types](https://aistudio.google.com/api-reference/interactions-api/create-interaction),
+read on 2026-12-23. No live test has been made here. Banana does not read its width
+and height, so an edit of one needs a ratio. Do not count on Claude to open a HEIC
+file: ask for a JPEG copy when the result has to be compared with the source.
 
 ## Video input
 
@@ -196,13 +210,18 @@ edit. How long Google keeps stored requests is in `cost-tracking.md`.
   spelling, identity, geometry, and small text can fail. Look at the picture.
 - Audio input is not supported.
 - Rate limits depend on the project and its tier. Read them in AI Studio instead of
-  guessing.
+  guessing. Google can also limit the spending in any 10 minutes, to $10 on Tier 1
+  and $200 on Tiers 2 and 3. Whether it does depends on the account. The answer is
+  then a 429 ([rate limits](https://aistudio.google.com/docs/rate-limits), read on
+  2026-12-23).
+- Google does not bill a request that ends in an HTTP 4xx or 5xx error
+  ([billing](https://aistudio.google.com/docs/billing), read on 2026-12-23).
 - There is no free tier for these models. A key is free, the calls need billing.
 
 ## Rights and provenance
 
-Google says that all generated images carry a SynthID watermark. Do not promise C2PA
-data in every file without checking the file. Converting, cropping, or stripping
+Google says that all generated images carry a SynthID watermark. It names C2PA data
+for Nano Banana 3 and Lite. Do not promise it for a file without checking the file. Converting, cropping, or stripping
 metadata can remove provenance data.
 
 The user needs the rights to every reference and is responsible for lawful use. Do

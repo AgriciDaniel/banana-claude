@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import itertools
 import json
@@ -26,6 +27,7 @@ from tests._support import (
     SCRIPTS,
     FakeResponse,
     completed_response,
+    png,
     private_gate,
     run_python,
     temporary_banana_home,
@@ -35,9 +37,16 @@ import approval_gate
 import approval_mcp
 import edit
 import generate
+import mcp_server
 import paid_gate
 import portfolio
-from banana_core import build_plan
+from banana_core import (
+    BananaError,
+    api_key_from_env,
+    build_plan,
+    execute_validated_plan,
+    saved_results,
+)
 from mcp_server import call_tool, handle_message
 
 REFERENCE = {
@@ -168,6 +177,93 @@ class ScriptTests(PaidGateTestCase):
                 code = exc.code
         document = json.loads(out.getvalue()) if out.getvalue() else {}
         return code, document, err.getvalue()
+
+    def test_a_script_plan_names_a_paid_picture_of_the_same_request(self) -> None:
+        for script, (main, arguments, attempts) in self.cases().items():
+            with self.subTest(script=script):
+                _, planned, _ = self.run_main(script, main, arguments)
+                with self.person_said_yes():
+                    code, _, stderr = self.run_main(
+                        script,
+                        main,
+                        [*arguments, "--plan", planned["approval"]["plan_id"]],
+                    )
+                self.assertEqual(code, 0, stderr)
+                _, again, _ = self.run_main(script, main, arguments)
+                self.assertEqual(
+                    len(again["plan"]["earlier_results"]["saved"]), attempts
+                )
+                self.assertIn("ALREADY PAID", again["approval"]["summary"])
+
+    def test_a_script_refusal_after_a_payment_names_the_saved_picture(self) -> None:
+        for script, (main, arguments, _) in self.cases().items():
+            with self.subTest(script=script):
+                one, two = (
+                    self.run_main(script, main, arguments)[1]["approval"]["plan_id"]
+                    for _ in range(2)
+                )
+                with self.person_said_yes():
+                    self.run_main(script, main, [*arguments, "--plan", one])
+                    paid = self.provider.call_count
+                    saved = [
+                        path.with_suffix("").name
+                        for path in self.output.glob("banana_*.json")
+                    ]
+                    self.assertTrue(saved)
+                    for plan_id, why in (
+                        (two, "saved after the plan was made"),
+                        (one, "used already"),
+                    ):
+                        code, refused, _ = self.run_main(
+                            script, main, [*arguments, "--plan", plan_id]
+                        )
+                        self.assertEqual(code, approval_gate.EXIT_BAD_PLAN)
+                        for part in (why, *saved, str(self.output), "--plan"):
+                            self.assertIn(part, refused["error"])
+                self.assertEqual(self.provider.call_count, paid)
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
+    def test_every_script_plan_says_whether_a_key_is_there(self) -> None:
+        for script, (main, arguments, _) in self.cases().items():
+            for key, present in (("synthetic-key", True), ("", False)):
+                with (
+                    self.subTest(script=script, present=present),
+                    mock.patch.dict(os.environ, {"GEMINI_API_KEY": key}),
+                ):
+                    code, planned, _ = self.run_main(script, main, arguments)
+                    self.assertEqual(code, 3)
+                    self.assertIs(planned["plan"]["key_configured"], present)
+                    self.assertEqual("key_note" in planned["plan"], not present)
+
+    def test_a_missing_key_names_the_command_that_sets_it(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}),
+            self.assertRaises(BananaError) as caught,
+        ):
+            api_key_from_env()
+        self.assertEqual(caught.exception.code, "missing_api_key")
+        for part in ("/plugin configure banana-claude@", "GEMINI_API_KEY"):
+            self.assertIn(part, caught.exception.message)
+
+    def test_the_edit_script_keeps_the_shape_of_the_source(self) -> None:
+        self.image.write_bytes(png(900, 1600))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "9:16"
+        self.edit_brief.write_text(json.dumps(brief), "utf-8")
+        main, arguments, _ = self.cases()["edit.py"]
+        code, planned, stderr = self.run_main("edit.py", main, arguments)
+        self.assertEqual(code, 3, stderr)
+        self.assertEqual(planned["plan"]["aspect_ratio"], "9:16")
+        with self.person_said_yes():
+            code, _, stderr = self.run_main(
+                "edit.py",
+                main,
+                [*arguments, "--plan", planned["approval"]["plan_id"]],
+            )
+        self.assertEqual(code, 0, stderr)
+        sent = json.loads(self.provider.call_args.args[0].data)
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "9:16")
 
     def test_without_a_yes_every_script_only_plans(self) -> None:
         for script, (main, arguments, count) in self.cases().items():
@@ -531,6 +627,444 @@ class ServerTests(PaidGateTestCase):
         self.assertIn(" approve ", document["approval"]["next"])
         return {**arguments, "approval_id": document["approval_id"]}
 
+    def test_an_edit_pays_for_the_shape_that_the_person_approved(self) -> None:
+        self.image.write_bytes(png(1600, 900))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "16:9"
+        arguments, extra, _ = self.cases()["banana_edit"]
+        arguments["visual_brief"] = brief
+        planned = call_tool("banana_plan", {**arguments, **extra})
+        document = json.loads(planned["content"][0]["text"])
+        self.assertIn("ratio 16:9", document["approval"]["summary"])
+        self.assertIn("usual price $0.0336", document["approval"]["summary"])
+        approved = {**arguments, "approval_id": document["approval_id"]}
+
+        # The same file name with another shape is not what was approved.
+        self.image.write_bytes(png(900, 1600))
+        with self.person_said_yes():
+            refused = self.error(self.call("banana_edit", approved))
+        self.assertEqual(refused["code"], "visual_brief_mismatch")
+        self.image.write_bytes(png(1600, 901))
+        with self.person_said_yes():
+            refused = self.error(self.call("banana_edit", approved))
+        self.assertEqual(refused["code"], "approval_refused")
+        self.provider.assert_not_called()
+
+        self.image.write_bytes(png(1600, 900))
+        with self.person_said_yes():
+            result = self.call("banana_edit", approved)
+        self.assertFalse(result["isError"], result)
+        self.provider.assert_called_once()
+        sent = json.loads(self.provider.call_args.args[0].data)
+        self.assertEqual(sent["response_format"]["aspect_ratio"], "16:9")
+        self.assertEqual(sent["response_format"]["image_size"], "1K")
+
+    def test_a_plan_says_whether_a_key_is_there(self) -> None:
+        """Without it the person approved first and only then heard of the key."""
+        for tool, plan_tool in PAID_TOOLS.items():
+            arguments, extra, _ = self.cases()[tool]
+            for key, present in (("synthetic-key", True), (" ", False), (None, False)):
+                with self.subTest(tool=tool, key=key):
+                    with mock.patch.dict(os.environ, {"GEMINI_API_KEY": key or ""}):
+                        if key is None:
+                            del os.environ["GEMINI_API_KEY"]
+                        planned = call_tool(plan_tool, {**arguments, **extra})
+                    text = planned["content"][0]["text"]
+                    document = json.loads(text)
+                    self.assertIs(document["key_configured"], present)
+                    self.assertNotIn("synthetic-key", text)
+                    self.assertEqual("key_note" in document, not present)
+                    self.assertEqual(
+                        "/plugin configure banana-claude"
+                        in document["approval"]["next"],
+                        not present,
+                    )
+
+    def replan(self, tool: str, **changes: Any) -> dict[str, Any]:
+        arguments, extra, _ = self.cases()[tool]
+        planned = call_tool(PAID_TOOLS[tool], {**arguments, **extra, **changes})
+        document: dict[str, Any] = json.loads(planned["content"][0]["text"])
+        return document
+
+    def test_a_new_plan_names_a_paid_picture_of_the_same_request(self) -> None:
+        for tool, (_, _, attempts) in self.cases().items():
+            with self.subTest(tool=tool):
+                first = self.replan(tool)
+                self.assertEqual(first["earlier_results"]["saved"], [])
+                self.assertIn("no proof", first["earlier_results"]["note"])
+                self.assertNotIn("ALREADY PAID", first["approval"]["summary"])
+                arguments = self.cases()[tool][0]
+                with self.person_said_yes():
+                    paid = self.call(
+                        tool, {**arguments, "approval_id": first["approval_id"]}
+                    )
+                self.assertFalse(paid["isError"], paid)
+
+                again = self.replan(tool)
+                saved = again["earlier_results"]["saved"]
+                self.assertEqual(len(saved), attempts)
+                for name in saved:
+                    self.assertTrue((self.output / name).is_file())
+                    self.assertIn(name, paid["content"][0]["text"])
+                self.assertIn("already paid", again["earlier_results"]["note"])
+                self.assertIn(
+                    f"ALREADY PAID AND SAVED: {attempts} picture",
+                    again["approval"]["summary"],
+                )
+                self.assertIn(saved[0], again["approval"]["next"])
+                # Only the news is added. It is still the same request and price.
+                for field in ("request_fingerprint", "cost_ceiling_usd"):
+                    self.assertEqual(first[field], again[field])
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
+    def test_only_the_same_request_counts_as_already_paid(self) -> None:
+        arguments = self.cases()["banana_generate"][0]
+        planned = self.replan("banana_generate")
+        with self.person_said_yes():
+            self.call(
+                "banana_generate", {**arguments, "approval_id": planned["approval_id"]}
+            )
+        (sidecar,) = self.output.glob("banana_*.json")
+        picture = sidecar.with_suffix("")
+
+        def saved(**changes: Any) -> list[str]:
+            found: list[str] = self.replan("banana_generate", **changes)[
+                "earlier_results"
+            ]["saved"]
+            return found
+
+        self.assertEqual(saved(), [picture.name])
+        self.assertEqual(saved(label="other name"), [picture.name])
+        others: tuple[dict[str, Any], ...] = (
+            {"prompt": "A blue mug"},
+            {"image_size": "2K"},
+            {"aspect_ratio": "16:9"},
+            {"model": "gemini-3-pro-image"},
+            {"output_dir": str(self.home / "elsewhere")},
+        )
+        for changes in others:
+            with self.subTest(changes=changes):
+                self.assertEqual(saved(**changes), [])
+        # Files that Banana did not write, or that are broken, are passed over.
+        good = sidecar.read_bytes()
+        for data in (b"{", b"[]", b'{"references": 7}', b"\xff", b"[" * 5000):
+            sidecar.write_bytes(data)
+            self.assertEqual(saved(), [])
+        sidecar.write_bytes(good)
+        self.assertEqual(saved(), [picture.name])
+        picture.unlink()
+        self.assertEqual(saved(), [])
+
+    def test_every_part_of_the_request_is_compared(self) -> None:
+        """Only the prompt, or only the continued picture, can be another one."""
+        self.output.mkdir()
+
+        def plan(prompt: str, previous: str) -> dict[str, Any]:
+            return build_plan(
+                operation="continue",
+                prompt=prompt,
+                previous_interaction_id=previous,
+                store=True,
+                visual_brief=visual_brief(reference=False),
+                destination=self.output,
+            )
+
+        def save(day: str, request: dict[str, Any]) -> str:
+            name = f"banana_202612{day}T120000_000000Z_image.jpg"
+            previous = request["previous_interaction_id"]
+            metadata = {
+                **{key: value for key, value in request.items() if key != "prompt"},
+                "previous_interaction_id_sha256": hashlib.sha256(
+                    previous.encode()
+                ).hexdigest(),
+                "video_url_sha256": None,
+            }
+            (self.output / name).write_bytes(b"picture")
+            (self.output / f"{name}.json").write_text(json.dumps(metadata), "utf-8")
+            return name
+
+        one = plan("Move the cup", "picture-1")
+        old, new = save("01", one), save("02", one)
+        self.assertEqual(saved_results(one), ([new, old], []))
+        self.assertEqual(saved_results(plan("Move the lamp", "picture-1")), ([], []))
+        self.assertEqual(saved_results(plan("Move the cup", "picture-2")), ([], []))
+        # A full folder is read from the newest file on.
+        with mock.patch("banana_core.MAX_SIDECARS_READ", 1):
+            self.assertEqual(saved_results(one), ([new], []))
+
+    def test_a_request_with_another_setting_is_not_already_paid(self) -> None:
+        """Both were approved, and they differ, so both are paid and run."""
+        video = "https://www.youtube.com/watch?v="
+        cases: tuple[tuple[str, dict[str, Any], dict[str, Any]], ...] = (
+            ("thinking", {"thinking_level": "minimal"}, {"thinking_level": "high"}),
+            ("web search", {}, {"web_search": True}),
+            ("image search", {"web_search": True}, {"image_search": True}),
+            (
+                "web search as well",
+                {"image_search": True},
+                {"image_search": True, "web_search": True},
+            ),
+            (
+                "image search as well",
+                {"web_search": True},
+                {"image_search": True, "web_search": True},
+            ),
+            (
+                "video",
+                {"video_url": f"{video}{'a' * 11}"},
+                {"video_url": f"{video}{'b' * 11}"},
+            ),
+        )
+        base = self.cases()["banana_generate"][0]
+        for name, one, two in cases:
+            with self.subTest(setting=name):
+                brief = {"visual_brief": visual_brief(reference=False)}
+                planned = [
+                    self.replan("banana_generate", **brief, **changes)
+                    for changes in (one, two)
+                ]
+                with self.person_said_yes():
+                    for changes, document in zip((one, two), planned, strict=True):
+                        given = {
+                            **base,
+                            **brief,
+                            **changes,
+                            "approval_id": document["approval_id"],
+                        }
+                        result = self.call("banana_generate", given)
+                        self.assertFalse(result["isError"], result)
+                for changes in (one, two):
+                    again = self.replan("banana_generate", **brief, **changes)
+                    self.assertEqual(len(again["earlier_results"]["saved"]), 1)
+                    self.assertEqual(again["earlier_results"]["similar"], [])
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
+    def test_an_older_sidecar_is_only_a_maybe_and_refuses_nothing(self) -> None:
+        brief = {"visual_brief": visual_brief(reference=False)}
+        arguments = {**self.cases()["banana_generate"][0], **brief}
+        with self.person_said_yes():
+            first = self.replan("banana_generate", label="x" * 80, **brief)
+            self.call(
+                "banana_generate",
+                {**arguments, "label": "x" * 80, "approval_id": first["approval_id"]},
+            )
+        (sidecar,) = self.output.glob("banana_*.json")
+        metadata = json.loads(sidecar.read_text("utf-8"))
+        # Version 3.1.0 wrote neither these nor the background.
+        for name in (
+            *("thinking_level", "web_search", "image_search"),
+            *("video_url_sha256", "background"),
+        ):
+            metadata.pop(name, None)
+        old, picture = json.dumps(metadata), sidecar.with_suffix("").name
+        sidecar.write_text(old, "utf-8")
+
+        planned = self.replan("banana_generate", **brief)
+        self.assertEqual(planned["earlier_results"]["saved"], [])
+        self.assertEqual(planned["earlier_results"]["similar"], [picture])
+        self.assertIn("may already be paid", planned["earlier_results"]["note"])
+        summary = planned["approval"]["summary"]
+        self.assertIn("A SIMILAR PICTURE MAY ALREADY BE PAID", summary)
+        self.assertIn(picture, summary)
+        self.assertNotIn("CUT", summary)
+        self.assertNotIn("ALREADY PAID AND SAVED", summary)
+        self.assertNotIn("was already paid", planned["approval"]["next"])
+        self.assertIn(picture, planned["approval"]["next"])
+        # The old file does say whether Search was on.
+        searched = self.replan("banana_generate", web_search=True, **brief)
+        self.assertEqual(searched["earlier_results"]["similar"], [])
+
+        # A maybe that comes or goes after the approval changes nothing.
+        sidecar.unlink()
+        without = self.replan("banana_generate", **brief)
+        self.assertNotIn("SIMILAR", without["approval"]["summary"])
+        with self.person_said_yes():
+            for document, present in ((planned, False), (without, True)):
+                for path in self.output.glob("banana_*.json"):
+                    path.unlink()
+                if present:
+                    sidecar.write_text(old, "utf-8")
+                result = self.call(
+                    "banana_generate",
+                    {**arguments, "approval_id": document["approval_id"]},
+                )
+                self.assertFalse(result["isError"], result)
+
+    def test_a_saved_picture_that_goes_after_the_approval_refuses_nothing(self) -> None:
+        arguments = self.cases()["banana_generate"][0]
+        with self.person_said_yes():
+            for _ in range(2):
+                planned = self.replan("banana_generate")
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+                result = self.call(
+                    "banana_generate",
+                    {**arguments, "approval_id": planned["approval_id"]},
+                )
+                self.assertFalse(result["isError"], result)
+        self.assertEqual(self.provider.call_count, 2)
+
+    def test_a_portfolio_says_how_many_of_its_requests_are_paid(self) -> None:
+        tool = "banana_portfolio_generate"
+        arguments = self.cases()[tool][0]
+        planned = self.replan(tool)
+        with self.person_said_yes():
+            self.call(tool, {**arguments, "approval_id": planned["approval_id"]})
+        for prompts, paid in ((["Direct", "Risk"], 2), (["Direct", "Third"], 1)):
+            again = self.replan(tool, prompts=prompts)
+            self.assertIn(
+                f"for {paid} of these 2 requests", again["approval"]["summary"]
+            )
+            self.assertEqual(again["earlier_results"]["requests_already_paid"], paid)
+        # Google got the same request, so a single plan finds the picture too.
+        single = self.replan(
+            "banana_generate",
+            prompt="Direct",
+            model="gemini-3-pro-image",
+            visual_brief=arguments["visual_brief"],
+        )
+        self.assertEqual(len(single["earlier_results"]["saved"]), 1)
+
+    def test_a_saved_picture_counts_only_for_its_own_request(self) -> None:
+        """Each change is alone, with the file that Banana itself saved."""
+        other = self.home / "other.png"
+        other.write_bytes(png(1, 1) + b"another photo")
+        brief = visual_brief(reference=True)
+        base: dict[str, Any] = {
+            "operation": "edit",
+            "prompt": "Change the color",
+            "reference_paths": [{"path": str(self.image), **REFERENCE}],
+            "visual_brief": brief,
+            "aspect_ratio": "1:1",
+            "destination": self.output,
+        }
+        for mime_type, suffix in (("image/jpeg", ".jpg"), ("image/png", ".png")):
+            one = {**base, "mime_type": mime_type}
+            one["visual_brief"] = {
+                **brief,
+                "output": {**brief["output"], "mime_type": mime_type},
+            }
+            self.provider.side_effect = lambda *_a, _mime=mime_type, **_k: FakeResponse(
+                completed_response(mime_type=_mime)
+            )
+            plan = build_plan(**one)
+            result = execute_validated_plan(plan=plan, prompt=plan["prompt"])
+            (name,) = (Path(item["path"]).name for item in result["artifacts"])
+            self.assertTrue(name.endswith(suffix))
+            self.assertEqual(saved_results(plan), ([name], []))
+            details = paid_gate.gate_request(plan)["details"]
+            self.assertTrue(details[0].startswith("ALREADY PAID AND SAVED"), details)
+            changes: dict[str, dict[str, Any]] = {
+                "reference": {"reference_paths": [{"path": str(other), **REFERENCE}]},
+                "brief": {"visual_brief": {**one["visual_brief"], "goal": "Another."}},
+                "store": {"store": True},
+                "background": {"background": "opaque"},
+            }
+            for changed, change in changes.items():
+                with self.subTest(changed=changed, mime_type=mime_type):
+                    self.assertEqual(
+                        saved_results(build_plan(**{**one, **change})), ([], [])
+                    )
+        # Google also sends WebP, and the file keeps its real type.
+        webp = name.replace(".png", ".webp")
+        for old in (name, f"{name}.json"):
+            (self.output / old).rename(self.output / old.replace(".png", ".webp"))
+        self.assertEqual(saved_results(plan), ([webp], []))
+
+    def test_a_stopped_call_is_finished_and_the_next_plan_says_so(self) -> None:
+        """A stop in /tasks sends a cancel. The server works on and saves."""
+        arguments, extra, _ = self.cases()["banana_generate"]
+        planned = self.replan("banana_generate")
+
+        def call(number: int, tool: str, given: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": number,
+                "method": "tools/call",
+                "params": {"name": tool, "arguments": given},
+            }
+
+        paid = {**arguments, "approval_id": planned["approval_id"]}
+        messages: list[dict[str, Any]] = [
+            {
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            },
+            {"method": "notifications/initialized"},
+            call(2, "banana_generate", paid),
+            {"method": "notifications/cancelled", "params": {"requestId": 2}},
+            call(3, "banana_plan", {**arguments, **extra}),
+        ]
+        lines = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+        stdin = io.TextIOWrapper(io.BytesIO(lines.encode("utf-8")))
+        stdout = io.TextIOWrapper(io.BytesIO())
+        with (
+            self.person_said_yes(),
+            mock.patch.object(sys, "argv", ["mcp_server.py"]),
+            mock.patch.object(sys, "stdin", stdin),
+            mock.patch.object(sys, "stdout", stdout),
+        ):
+            self.assertEqual(mcp_server.main(), 0)
+        stdout.seek(0)
+        answers = {a["id"]: a for a in map(json.loads, stdout.read().splitlines())}
+        again = json.loads(answers[3]["result"]["content"][0]["text"])
+        self.assertEqual(len(again["earlier_results"]["saved"]), 1)
+        self.provider.assert_called_once()
+
+    def test_a_result_that_arrives_after_the_approval_stops_a_second_payment(
+        self,
+    ) -> None:
+        arguments = self.cases()["banana_generate"][0]
+        one, two = (self.replan("banana_generate") for _ in range(2))
+        with self.person_said_yes():
+            self.call(
+                "banana_generate", {**arguments, "approval_id": one["approval_id"]}
+            )
+            refused = self.error(
+                self.call(
+                    "banana_generate", {**arguments, "approval_id": two["approval_id"]}
+                )
+            )
+        self.assertEqual(refused["code"], "approval_refused")
+        self.assertIn("earlier_results", refused["message"])
+        self.provider.assert_called_once()
+
+    def test_every_refusal_after_a_payment_names_the_saved_picture(self) -> None:
+        for tool in self.cases():
+            with self.subTest(tool=tool):
+                arguments = self.cases()[tool][0]
+                one, two = (self.replan(tool) for _ in range(2))
+                with self.person_said_yes():
+                    self.call(tool, {**arguments, "approval_id": one["approval_id"]})
+                    saved = self.replan(tool)["earlier_results"]["saved"]
+                    # The other plan, and the used plan after a call without an answer.
+                    for document, why in (
+                        (two, "saved after the plan was made"),
+                        (one, "used already"),
+                    ):
+                        refused = self.error(
+                            self.call(
+                                tool,
+                                {**arguments, "approval_id": document["approval_id"]},
+                            )
+                        )
+                        self.assertEqual(refused["code"], "approval_refused")
+                        for part in (why, *saved, str(self.output), "new plan"):
+                            self.assertIn(part, refused["message"])
+                for path in self.output.glob("banana_*"):
+                    path.unlink()
+
+    def test_the_prompt_says_when_an_edit_changes_the_shape(self) -> None:
+        self.image.write_bytes(png(1600, 900))
+        arguments, extra, _ = self.cases()["banana_edit"]
+        planned = call_tool(
+            "banana_plan", {**arguments, **extra, "aspect_ratio": "1:1"}
+        )
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertIn("ratio 1:1, but the source is 1600 x 900", summary)
+
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         response = handle_message(
             {
@@ -693,6 +1227,143 @@ class ServerTests(PaidGateTestCase):
             if "approval_mcp.py" in hook["command"]
         ]
         self.assertEqual(shell, [f"{s}(*approval_mcp*)" for s in shells.split("|")])
+
+    def test_relative_paths_reach_the_paid_call_as_they_were_approved(self) -> None:
+        """The plan alone is not enough: the paid call resolves them once more."""
+        for tool, (arguments, extra, attempts) in self.cases().items():
+            with self.subTest(tool=tool):
+                arguments["output_dir"] = "out"
+                if "references" in arguments:
+                    arguments["references"][0]["path"] = self.image.name
+                with mock.patch.dict(
+                    os.environ, {"CLAUDE_PROJECT_DIR": str(self.home)}
+                ):
+                    planned = call_tool(PAID_TOOLS[tool], {**arguments, **extra})
+                    document = json.loads(planned["content"][0]["text"])
+                    with self.person_said_yes():
+                        result = self.call(
+                            tool, {**arguments, "approval_id": document["approval_id"]}
+                        )
+                self.assertFalse(result["isError"], result)
+                saved = [
+                    path
+                    for path in (self.home / "out").glob("banana_*")
+                    if path.suffix != ".json"
+                ]
+                self.assertEqual(len(saved), attempts)
+                self.assertEqual(self.provider.call_count, attempts)
+                self.provider.reset_mock()
+                for path in (self.home / "out").glob("banana_*"):
+                    path.unlink()
+
+    def test_the_ratio_comes_from_the_picture_after_a_style(self) -> None:
+        style, photo = self.home / "style.png", self.home / "photo.png"
+        style.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        brief = visual_brief(reference=True)
+        brief["output"]["aspect_ratio"] = "16:9"
+        (given,) = brief["references"]
+        brief["references"] = [{**given, "role": "style"}, given]
+        plan = build_plan(
+            operation="edit",
+            prompt="Change the color",
+            model="gemini-3-pro-image",
+            reference_paths=[
+                {"path": str(style), **REFERENCE, "role": "style"},
+                {"path": str(photo), **REFERENCE},
+            ],
+            visual_brief=brief,
+            destination=self.output,
+        )
+        self.assertIn("reference 2", plan["aspect_ratio_note"])
+        self.assertIn(
+            "shape: ratio 16:9 comes from reference 2 of 2: 'photo.png' (1600 x 900)",
+            paid_gate.gate_request(plan)["details"],
+        )
+
+    def test_the_prompt_says_when_the_source_could_not_be_compared(self) -> None:
+        heic = self.home / "photo.heic"
+        heic.write_bytes(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic")
+        plan = build_plan(
+            operation="edit",
+            prompt="Change the color",
+            reference_paths=[{"path": str(heic), **REFERENCE}],
+            visual_brief=visual_brief(reference=True),
+            aspect_ratio="1:1",
+            destination=self.output,
+        )
+        details = paid_gate.gate_request(plan)["details"]
+        self.assertIn("ratio 1:1, not compared with the source", "\n".join(details))
+
+    def test_the_prompt_names_the_picture_that_sets_the_ratio(self) -> None:
+        arguments, extra, _ = self.cases()["banana_edit"]
+        logo, photo = self.home / "logo.png", self.home / "photo.png"
+        logo.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        (reference,) = arguments["references"]
+        arguments["references"] = [
+            {**reference, "path": str(logo)},
+            {**reference, "path": str(photo)},
+        ]
+        brief = arguments["visual_brief"]
+        brief["references"] = brief["references"] * 2
+        planned = call_tool("banana_plan", {**arguments, **extra})
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertIn(
+            "ratio 1:1 comes from reference 1 of 2: 'logo.png' (500 x 500)", summary
+        )
+        planned = call_tool(
+            "banana_plan", {**arguments, **extra, "aspect_ratio": "1:1"}
+        )
+        summary = json.loads(planned["content"][0]["text"])["approval"]["summary"]
+        self.assertNotIn("comes from", summary)
+
+    def test_every_file_that_a_hook_starts_is_there(self) -> None:
+        hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]
+        commands = [
+            hook["command"]
+            for entries in hooks.values()
+            for entry in entries
+            for hook in entry["hooks"]
+        ]
+        self.assertTrue(commands)
+        for command in commands:
+            (name,) = re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^\"]+)\"", command)
+            self.assertTrue((ROOT / name).is_file(), name)
+
+    @unittest.skipIf(os.name == "nt", "runs the command in sh")
+    def test_a_crash_of_the_paid_tool_hook_is_reported_and_blocks_nothing(self) -> None:
+        """Exit 0 hid the crash. Exit 2, Python's code for a missing file, blocks."""
+        hooks = json.loads((ROOT / "hooks/hooks.json").read_text("utf-8"))["hooks"]
+        (command,) = [
+            hook["command"]
+            for entry in hooks["PreToolUse"]
+            if entry["matcher"].startswith("mcp__")
+            for hook in entry["hooks"]
+        ]
+        script = self.home / "skills/banana/scripts/approval_mcp.py"
+        script.parent.mkdir(parents=True)
+
+        def run() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["/bin/sh", "-c", command],
+                env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(self.home)},
+                input="{}",
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=20,
+            )
+
+        missing = run()
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+        self.assertIn("approval_mcp.py", missing.stderr)
+        script.write_text("raise RuntimeError('broken')\n", "utf-8")
+        crashed = run()
+        self.assertEqual((crashed.returncode, crashed.stdout), (1, ""))
+        self.assertIn("broken", crashed.stderr)
+        script.write_text("print('{}')\n", "utf-8")
+        self.assertEqual((run().returncode, run().stdout), (0, "{}\n"))
 
     def test_the_server_does_not_run_as_a_planned_command(self) -> None:
         result = subprocess.run(

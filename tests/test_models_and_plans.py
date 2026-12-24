@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from tests._support import PNG_1X1
+from tests._support import PNG_1X1, jpeg_header, png
 
 from banana_core import (
     CATALOG_PATH,
@@ -23,6 +23,7 @@ from banana_core import (
     load_catalog,
     models_supporting_image_size,
     public_plan,
+    validate_reference_paths,
 )
 
 
@@ -334,6 +335,48 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(
             estimate_image_cost("gemini-3-pro-image", "4K", batch=True), 0.12
         )
+
+    def test_a_brief_mismatch_names_each_setting_that_differs(self) -> None:
+        def message(**changes: Any) -> str:
+            request: dict[str, Any] = {
+                "operation": "generate",
+                "prompt": "A quiet product hero.",
+                "visual_brief": supplied_visual_brief(),
+                **changes,
+            }
+            with self.assertRaises(BananaError) as caught:
+                build_plan(**request)
+            self.assertEqual(caught.exception.code, "visual_brief_mismatch")
+            return caught.exception.message
+
+        wide = message(aspect_ratio="16:9", image_size="2K")
+        self.assertIn("output.aspect_ratio must be 16:9", wide)
+        self.assertIn("output.image_size must be 2K", wide)
+        self.assertNotIn("mime_type", wide)
+        self.assertNotIn("references", wide)
+        auto = message(visual_brief=supplied_visual_brief(image_size="auto"))
+        self.assertIn("output.image_size must be 1K", auto)
+
+    def test_reference_errors_name_the_accepted_types_and_the_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "photo.gif"
+            image.write_bytes(b"GIF89a")
+            with self.assertRaises(BananaError) as caught:
+                validate_reference_paths([image], 1)
+            self.assertEqual(caught.exception.code, "unsupported_reference_type")
+            for part in ("PNG", "JPEG", "WebP"):
+                self.assertIn(part, caught.exception.message)
+            for name in ("one.png", "two.png"):
+                (Path(directory) / name).write_bytes(PNG_1X1)
+            with (
+                mock.patch("banana_core.MAX_INLINE_BYTES", len(PNG_1X1) + 5),
+                self.assertRaises(BananaError) as caught,
+            ):
+                validate_reference_paths(
+                    [Path(directory) / "one.png", Path(directory) / "two.png"], 2
+                )
+            self.assertEqual(caught.exception.code, "references_too_large")
+            self.assertIn("together", caught.exception.message)
 
     def test_every_claim_was_reopened_on_the_catalog_date(self) -> None:
         catalog = load_catalog()
@@ -1251,6 +1294,266 @@ class PlanTests(unittest.TestCase):
             visual_brief=supplied_visual_brief(),
         )
         self.assertTrue(plan["store"])
+
+    def edit_plan(self, image: Path, brief_ratio: str, **request: Any) -> Any:
+        reference = provider_reference(image)
+        return build_plan(
+            operation="edit",
+            prompt="change only the sky",
+            reference_paths=[reference],
+            visual_brief=brief_for_references([reference], aspect_ratio=brief_ratio),
+            **request,
+        )
+
+    def test_an_edit_without_a_ratio_keeps_the_shape_of_its_source(self) -> None:
+        """Before, the same request came back square: 1:1 was the fixed default."""
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "wide.png"
+            image.write_bytes(png(1600, 900))
+            new = self.edit_plan(image, "16:9")
+            old = self.edit_plan(image, "1:1", aspect_ratio="1:1")
+            self.assertEqual(
+                (old["aspect_ratio"], new["aspect_ratio"]), ("1:1", "16:9")
+            )
+            for plan in (old, new):
+                payload = build_interaction_payload("change only the sky", plan)
+                ratio = plan["aspect_ratio"]
+                self.assertEqual(payload["response_format"]["aspect_ratio"], ratio)
+                self.assertEqual(plan["visual_brief"]["output"]["aspect_ratio"], ratio)
+                public = public_plan(plan)
+                self.assertEqual(public["approval_summary"]["aspect_ratio"], ratio)
+            # Another shape is another plan, at the same size and price.
+            self.assertNotEqual(old["request_fingerprint"], new["request_fingerprint"])
+            for field in (
+                "image_size",
+                "estimated_image_output_usd",
+                "cost_ceiling_usd",
+            ):
+                self.assertEqual(old[field], new[field])
+            self.assertIsNone(new["aspect_ratio_note"])
+            self.assertIn("1600 x 900", old["aspect_ratio_note"])
+            self.assertIn("1:1", old["aspect_ratio_note"])
+            # A ratio that is written out gives the very same plan.
+            named = self.edit_plan(image, "16:9", aspect_ratio="16:9")
+            self.assertEqual(named["request_fingerprint"], new["request_fingerprint"])
+            with self.assertRaises(BananaError) as caught:
+                self.edit_plan(image, "1:1")
+            self.assertIn("output.aspect_ratio must be 16:9", caught.exception.message)
+            self.assertIn("pass aspect_ratio", caught.exception.message)
+
+    def test_a_phone_photo_in_heic_can_be_a_reference(self) -> None:
+        def heic(brand: bytes) -> bytes:
+            return b"\0\0\0\x18ftyp" + brand + b"\0\0\0\0mif1" + brand
+
+        with tempfile.TemporaryDirectory() as directory:
+            for name, brand, mime_type in (
+                ("a.heic", b"heic", "image/heic"),
+                ("b.HEIC", b"heix", "image/heic"),
+                ("c.heif", b"mif1", "image/heif"),
+            ):
+                with self.subTest(name=name):
+                    image = Path(directory) / name
+                    image.write_bytes(heic(brand))
+                    reference = provider_reference(image)
+                    request: dict[str, Any] = {
+                        "operation": "edit",
+                        "prompt": "change only the sky",
+                        "reference_paths": [reference],
+                        "visual_brief": brief_for_references(
+                            [reference], aspect_ratio="3:4"
+                        ),
+                    }
+                    # Its width and height are not read, so nothing is guessed.
+                    self.assert_code(
+                        "aspect_ratio_required", partial(build_plan, **request)
+                    )
+                    plan = build_plan(**request, aspect_ratio="3:4")
+                    payload = build_interaction_payload("change only the sky", plan)
+                    (sent,) = [i for i in payload["input"] if i["type"] == "image"]
+                    self.assertEqual(sent["mime_type"], mime_type)
+                    self.assertEqual(plan["references"][0]["mime_type"], mime_type)
+            for name, data in (
+                ("renamed.heic", PNG_1X1),
+                ("video.heic", heic(b"isom")),
+                ("short.heic", b"\0\0\0\x18ftyp"),
+                ("photo.png", heic(b"heic")),
+            ):
+                with self.subTest(name=name):
+                    image = Path(directory) / name
+                    image.write_bytes(data)
+                    self.assert_code(
+                        "invalid_reference_signature",
+                        partial(
+                            build_plan,
+                            operation="edit",
+                            prompt="p",
+                            reference_paths=[provider_reference(image)],
+                        ),
+                    )
+            # Browsers do not show HEIC, so the local typesetting still refuses it.
+            image = Path(directory) / "a.heic"
+            self.assert_code(
+                "unsupported_reference_type",
+                partial(validate_reference_paths, [image], 1),
+            )
+
+    def test_a_cutout_is_an_edit_with_a_transparent_background(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "scene.png"
+            image.write_bytes(png(1600, 900))
+            reference = provider_reference(image)
+            brief = brief_for_references([reference], aspect_ratio="16:9")
+            brief["output"]["mime_type"] = "image/png"
+            plan = build_plan(
+                operation="edit",
+                prompt="Extract only the lamp onto a transparent background.",
+                reference_paths=[reference],
+                visual_brief=brief,
+                background="transparent",
+                mime_type="image/png",
+            )
+        self.assertEqual(plan["model"], load_catalog()["default_model"])
+        sent = plan["provider_response_format"]
+        self.assertEqual(
+            (sent["background"], sent["mime_type"], sent["aspect_ratio"]),
+            ("transparent", "image/png", "16:9"),
+        )
+
+    def test_an_edit_takes_the_closest_ratio_of_its_model(self) -> None:
+        cases: tuple[tuple[bytes, str, str | None, str, bool], ...] = (
+            (png(1080, 1350), "a.png", None, "4:5", False),
+            (png(240, 100), "a.png", None, "21:9", False),
+            (png(300, 100), "a.png", None, "21:9", True),
+            (png(400, 100), "a.png", None, "4:1", False),
+            (png(400, 100), "a.png", "gemini-3-pro-image", "21:9", True),
+            (png(1, 1), "a.png", None, "1:1", False),
+            (jpeg_header(4032, 3024), "a.jpg", None, "4:3", False),
+            # A phone stores an upright photo lying down and says so in EXIF.
+            (jpeg_header(4032, 3024, 1), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 6), "a.jpg", None, "3:4", False),
+            (jpeg_header(4032, 3024, 8), "a.jpg", None, "3:4", False),
+            # Cameras and many phones write the other byte order, MM.
+            (jpeg_header(4032, 3024, 1, order=">"), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 3, order=">"), "a.jpg", None, "4:3", False),
+            (jpeg_header(4032, 3024, 6, order=">"), "a.jpg", None, "3:4", False),
+            (jpeg_header(4032, 3024, 8, order=">"), "a.jpg", None, "3:4", False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for data, name, model, ratio, differs in cases:
+                with self.subTest(name=name, ratio=ratio, model=model):
+                    image = Path(directory) / name
+                    image.write_bytes(data)
+                    plan = self.edit_plan(image, ratio, model=model)
+                    self.assertEqual(plan["aspect_ratio"], ratio)
+                    self.assertEqual(plan["aspect_ratio_note"] is not None, differs)
+
+    def test_the_source_of_an_edit_is_not_its_style_reference(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            style, source = Path(directory) / "s.png", Path(directory) / "p.png"
+            style.write_bytes(png(100, 100))
+            source.write_bytes(png(900, 1600))
+            references = [
+                provider_reference(style, role="style"),
+                provider_reference(source),
+            ]
+            plan = build_plan(
+                operation="edit",
+                prompt="use this style",
+                model="gemini-3-pro-image",
+                reference_paths=references,
+                visual_brief=brief_for_references(references, aspect_ratio="9:16"),
+            )
+            self.assertEqual(plan["aspect_ratio"], "9:16")
+
+    def two_picture_edit(
+        self, directory: str, brief_ratio: str, **request: Any
+    ) -> dict[str, Any]:
+        """Put a square logo on a wide photo, with the logo named first."""
+        logo, photo = Path(directory) / "logo.png", Path(directory) / "photo.png"
+        logo.write_bytes(png(500, 500))
+        photo.write_bytes(png(1600, 900))
+        references = [
+            {**provider_reference(logo), "disclosure_alias": "our logo"},
+            {**provider_reference(photo), "disclosure_alias": "shop photo"},
+        ]
+        return build_plan(
+            operation="edit",
+            prompt="put the logo on the wall",
+            reference_paths=references,
+            visual_brief=brief_for_references(references, aspect_ratio=brief_ratio),
+            **request,
+        )
+
+    def test_a_plan_of_several_pictures_names_the_one_that_sets_the_ratio(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            plan = self.two_picture_edit(directory, "1:1")
+            self.assertEqual(plan["aspect_ratio"], "1:1")
+            for note in (
+                plan["aspect_ratio_note"],
+                public_plan(plan)["approval_summary"]["aspect_ratio_note"],
+            ):
+                for part in ("1:1", "reference 1", "our logo", "500 x 500"):
+                    self.assertIn(part, note)
+            # A ratio that the user named comes from no picture.
+            wide = self.two_picture_edit(directory, "16:9", aspect_ratio="16:9")
+            self.assertNotIn("comes from", wide["aspect_ratio_note"])
+            self.assertIn("reference 1 (our logo)", wide["aspect_ratio_note"])
+
+    def test_a_named_ratio_for_an_unreadable_source_says_it_was_not_compared(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "a.heic"
+            image.write_bytes(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic")
+            plan = self.edit_plan(image, "3:4", aspect_ratio="3:4")
+            self.assertIn("could not be compared", plan["aspect_ratio_note"])
+
+    def test_only_an_edit_is_told_that_its_source_sets_the_ratio(self) -> None:
+        for request in (
+            {"operation": "generate"},
+            {
+                "operation": "continue",
+                "previous_interaction_id": "previous-1",
+                "store": True,
+            },
+        ):
+            with self.assertRaises(BananaError) as caught:
+                build_plan(
+                    prompt="A mug",
+                    visual_brief=supplied_visual_brief(aspect_ratio="16:9"),
+                    **request,
+                )
+            self.assertEqual(caught.exception.code, "visual_brief_mismatch")
+            self.assertNotIn("shape of its source", caught.exception.message)
+            self.assertIn("pass aspect_ratio", caught.exception.message)
+
+    def test_only_an_edit_takes_the_shape_of_a_reference(self) -> None:
+        self.assertEqual(
+            build_plan(operation="generate", prompt="A mug")["aspect_ratio"], "1:1"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "wide.png"
+            image.write_bytes(png(1600, 900))
+            reference = provider_reference(image)
+            plan = build_plan(
+                operation="generate",
+                prompt="A new picture of this product",
+                reference_paths=[reference],
+                visual_brief=brief_for_references([reference]),
+            )
+            self.assertEqual(plan["aspect_ratio"], "1:1")
+            self.assertIsNone(plan["aspect_ratio_note"])
+
+    def test_an_edit_asks_for_a_ratio_when_the_shape_cannot_be_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            for data in (b"\xff\xd8\xff\xd9", jpeg_header(0, 0)):
+                image = Path(directory) / "broken.jpg"
+                image.write_bytes(data)
+                self.assert_code(
+                    "aspect_ratio_required", partial(self.edit_plan, image, "1:1")
+                )
+                plan = self.edit_plan(image, "4:3", aspect_ratio="4:3")
+                self.assertEqual(plan["aspect_ratio"], "4:3")
 
     def test_previous_id_cannot_change_operation_semantics(self) -> None:
         self.assert_code(

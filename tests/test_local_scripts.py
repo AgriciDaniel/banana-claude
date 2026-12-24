@@ -527,5 +527,24 @@ class UsageErrorTests(unittest.TestCase):
                 self.assertNotIn(secret, result.stdout + result.stderr)
 
 
+class PythonVersionTests(unittest.TestCase):
+    def test_an_old_python_gets_one_plain_sentence(self) -> None:
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "sys.version_info = (3, 9, 25, 'final', 0); import banana_core"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(SCRIPTS)],
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Python 3.11 or newer", result.stderr)
+        self.assertIn("3.9", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

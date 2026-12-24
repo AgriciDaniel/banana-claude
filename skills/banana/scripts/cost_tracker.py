@@ -3142,6 +3142,12 @@ def cmd_today(_args: argparse.Namespace) -> None:
     print(
         f"Today ({day}): {data.get('count', 0)} images, estimated image output ${float(cost):.4f}"
     )
+    entries = [entry for entry in ledger["entries"] if entry["ts"].startswith(day)]
+    for entry in entries[-5:]:
+        print(
+            f"  {entry['ts'][11:16]} UTC: {entry['count']} x {entry['resolution']}, "
+            f"{entry['model']}, {entry['label']}"
+        )
 
 
 def cmd_estimate(args: argparse.Namespace) -> None:

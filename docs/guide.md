@@ -7,8 +7,8 @@ focused references linked at the end.
 
 ## Requirements
 
-- Claude Code 2.1.295 or newer. Older versions can plan, but show no approval
-  prompt, so paid calls need the terminal command
+- Claude Code 2.1.336 or newer. In older versions the approval prompt can be
+  missing or overridden, so update before you pay for a picture
 - Python 3.11 or newer, available as `python3`
 - A Gemini API key for a billing-enabled Google AI project
 - Linux or macOS for image generation and editing; on Windows, use WSL
@@ -16,6 +16,38 @@ focused references linked at the end.
 Current Gemini image routes do not have a free API inference tier. Review the
 plan and nominal estimate before every paid request. A nominal estimate is not
 an invoice cap.
+
+### Why this Claude Code version
+
+Banana asks you through a hook that shows the plan and adds a one-time ticket to
+the approved call. Each of these versions repaired a part of that. The quotes are
+from [Claude Code's changelog](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md),
+read on 2026-12-23.
+
+| Version | Changelog | Why Banana needs it |
+|---|---|---|
+| 2.1.211 | "Fixed auto mode overriding a PreToolUse hook's `ask` decision for unsandboxed Bash" | The scripts ask through such a hook |
+| 2.1.314 | "Fixed hooks matching Bash not running on shell commands started by the Monitor tool" | The hook also refuses an approval by the agent |
+| 2.1.321 | "Fixed a PreToolUse hook's `ask` being lost when another hook's `defer` finished first and could not be honored" | You may have hooks of other plugins |
+| 2.1.326 | "Improved how a PreToolUse hook's `updatedInput` is kept when more than one hook answers a tool call" | The ticket travels in `updatedInput` |
+| 2.1.336 | "Fixed a plugin's hooks sometimes being dropped after `/reload-plugins`" | The install steps below end with that command |
+
+### If your Claude Code is older
+
+`plugin.json` states the same version in `engines`. Claude Code 2.1.323 to 2.1.335
+does not install, update, or load Banana ("it needs Claude Code >=2.1.336", in the
+words of 2.1.357), and 2.0.15 to 2.1.75 reject the plugin with `Unrecognized key`.
+Run `claude update`, then the install steps below.
+
+Versions 2.1.76 to 2.1.322 do not check the field and load Banana without a
+warning. A copy in a local folder, for example with `--plugin-dir`, loads outside
+the range too. In both cases compare `claude --version` with the version above
+yourself.
+
+Sources, read on 2026-12-23: the
+[manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference#fields)
+for the field and the versions that reject it, and the changelog of 2.1.323 for the
+check. The local folder is what 2.1.357 did in our test.
 
 ## Install the Claude Code plugin
 

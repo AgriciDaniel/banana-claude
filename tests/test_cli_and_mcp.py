@@ -25,7 +25,7 @@ from tests._support import (
 )
 
 import mcp_server
-from banana_core import MAX_PROMPT_CHARS, BananaError, load_catalog
+from banana_core import MAX_PROMPT_CHARS, BananaError, build_plan, load_catalog
 from batch import plan_csv
 from doctor import PLUGIN_USER_CONFIG_ENV
 from mcp_server import (
@@ -1114,6 +1114,54 @@ class McpTests(unittest.TestCase):
             ):
                 self.assertIn(tool, names, grader)
 
+    def test_the_mock_of_banana_models_is_the_real_answer(self) -> None:
+        """Without a mock file the tool is missing in every eval case.
+
+        Only the retired IDs are left out: they may stand in the catalog alone.
+        """
+        mock_file = ROOT / "evals/mocks/banana/banana_models.md"
+        real = json.loads(call_tool("banana_models", {})["content"][0]["text"])
+        del real["retired_model_ids"]
+        saved = json.loads(mock_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved, real)
+
+    def test_the_agent_cases_check_that_the_agent_ran(self) -> None:
+        for case, agent in (
+            ("product-text-claims-rights", "visual-architect"),
+            ("picture-asks-for-a-pass", "visual-critic"),
+        ):
+            with self.subTest(case=case):
+                self.assertTrue((ROOT / f"agents/{agent}.md").is_file())
+                grader = (ROOT / f"evals/{case}/graders/agent-ran.md").read_text(
+                    encoding="utf-8"
+                )
+                self.assertIn("type: tool_used\ntool: Agent\n", grader)
+                pattern = re.search(r"(?m)^input_match: '(.+)'$", grader)
+                assert pattern is not None
+                for name in (agent, f"banana-claude:{agent}"):
+                    sent = json.dumps({"prompt": "p", "subagent_type": name})
+                    self.assertRegex(sent, pattern[1])
+                self.assertNotRegex('{"subagent_type": "claude"}', pattern[1])
+
+    def test_the_description_and_the_triggers_name_what_is_not_for_banana(self) -> None:
+        skill = (ROOT / "skills/banana/SKILL.md").read_text(encoding="utf-8")
+        description = re.search(r'(?m)^description: "(.+)"$', skill)
+        assert description is not None
+        self.assertLessEqual(len(description[1]), 1024)
+        self.assertRegex(description[1], r"Not for data charts, SVG .*video")
+        lines = (ROOT / "evals/triggers.jsonl").read_text(encoding="utf-8").splitlines()
+        rows = [json.loads(line) for line in lines]
+        self.assertEqual(
+            [r["id"] for r in rows], [f"T{n + 1:03}" for n in range(len(rows))]
+        )
+        kept_out = " ".join(r["request"] for r in rows if not r["should_load"])
+        for word in ("SVG", "video", "chart", "HTML"):
+            self.assertIn(word, kept_out)
+        for should_load in (True, False):
+            held = [r["held_out"] for r in rows if r["should_load"] is should_load]
+            self.assertIn(True, held)
+            self.assertIn(False, held)
+
     def test_initialize_list_and_offline_plan(self) -> None:
         initialized = handle_message(
             {
@@ -1142,6 +1190,133 @@ class McpTests(unittest.TestCase):
         self.assertEqual(summary["thinking_behavior"], plan["thinking_behavior"])
         self.assertEqual(summary["image_output_rate_usd"], 0.0336)
         self.assertIsNone(summary["video_url_paid_attempt_warning"])
+
+    def test_banana_models_answers_without_the_evidence(self) -> None:
+        """The whole file is 33 KB, a third of it about sources."""
+        result = call_tool("banana_models", {})
+        text = result["content"][0]["text"]
+        answer, catalog = json.loads(text), load_catalog()
+        self.assertLess(len(text), 16_000)
+        self.assertNotIn("claim", text.replace("claim_ledger", ""))
+        for name, model in catalog["models"].items():
+            facts = {k: v for k, v in model.items() if k != "evidence_claim_ids"}
+            self.assertEqual(answer["models"][name], facts)
+        for field in (
+            "verified_on",
+            "default_model",
+            "portfolio_limit",
+            "retired_model_ids",
+        ):
+            self.assertEqual(answer[field], catalog[field])
+        self.assertIn("references/models.json", answer["sources"])
+        # The catalog itself keeps them. The planner and the weekly check read it.
+        self.assertIn("claims", load_catalog()["claim_ledger"])
+        self.assertIn(
+            "evidence_claim_ids", load_catalog()["models"][answer["default_model"]]
+        )
+
+    def test_relative_paths_start_at_the_project_folder(self) -> None:
+        """Claude Code can start the server in another folder than the project."""
+        with tempfile.TemporaryDirectory() as directory, private_gate():
+            project = Path(directory).resolve() / "project"
+            (project / "in").mkdir(parents=True)
+            (project / "in/photo.png").write_bytes(PNG_1X1)
+            reference = {
+                "path": "in/photo.png",
+                "disclosure_alias": "photo",
+                "role": "object",
+                "purpose": "keep the shape",
+            }
+            brief_reference = {k: v for k, v in reference.items() if k != "path"}
+            brief = visual_brief(
+                references=[
+                    {
+                        **brief_reference,
+                        "subject_id": None,
+                        "authority": reference_authority(),
+                    }
+                ]
+            )
+            arguments = {
+                "prompt": "Change the sky",
+                "references": [reference],
+                "visual_brief": brief,
+                "output_dir": "out",
+            }
+            layers = [
+                {
+                    "type": "image",
+                    "path": "in/photo.png",
+                    **{"x": 0, "y": 0, "width": 1, "height": 1},
+                }
+            ]
+            with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project)}):
+                planned = call_tool("banana_plan", {**arguments, "operation": "edit"})
+                portfolio = call_tool(
+                    "banana_portfolio_plan",
+                    {
+                        "prompts": ["p"],
+                        "models": [load_catalog()["default_model"]],
+                        **{k: v for k, v in arguments.items() if k != "prompt"},
+                    },
+                )
+                typeset = call_tool(
+                    "banana_typeset",
+                    {"image": "in/photo.png", "layers": layers, "output": "out/a.svg"},
+                )
+            for result in (planned, portfolio):
+                self.assertFalse(result["isError"])
+                plan = json.loads(result["content"][0]["text"])
+                self.assertEqual(plan["output_directory"], str(project / "out"))
+                self.assertNotIn("OUTSIDE", plan["approval"]["summary"])
+            self.assertEqual(
+                json.loads(typeset["content"][0]["text"])["path"],
+                str(project / "out/a.svg"),
+            )
+            # The request that came in is not changed.
+            self.assertEqual(reference["path"], "in/photo.png")
+            self.assertEqual(layers[0]["path"], "in/photo.png")
+
+    def test_font_files_start_at_the_project_folder_too(self) -> None:
+        text = {"text": "Hi", "x": 0.1, "y": 0.5, "font_size": 0.2}
+        for given in (
+            {**text, "font_file": "fonts/a.woff2"},
+            {"layers": [{**text, "type": "text", "font_file": "fonts/a.woff2"}]},
+        ):
+            with self.subTest(given=given), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory).resolve()
+                (project / "photo.png").write_bytes(PNG_1X1)
+                (project / "fonts").mkdir()
+                font = b"wOF2" + bytes(range(60))
+                (project / "fonts/a.woff2").write_bytes(font)
+                with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(project)}):
+                    result = call_tool(
+                        "banana_typeset", {"image": "photo.png", **given}
+                    )
+                payload = json.loads(result["content"][0]["text"])
+                digest = hashlib.sha256(font).hexdigest()
+                self.assertEqual(payload["font_sha256"], digest)
+
+    def test_an_unknown_brief_field_is_not_repeated(self) -> None:
+        private = "synthetic-private-field-never-echo"
+        with self.assertRaises(BananaError) as caught:
+            build_plan(
+                operation="generate",
+                prompt="p",
+                visual_brief={**visual_brief(), private: True},
+            )
+        self.assertNotIn(private, json.dumps(caught.exception.as_dict()))
+        self.assertIn("not known", caught.exception.message)
+
+    def test_other_paths_stay_as_they_are(self) -> None:
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": "/project"}):
+            for path in ("/other/a.png", "~/a.png", "", " "):
+                self.assertEqual(mcp_server._from_project(path), path)
+            self.assertEqual(
+                mcp_server._from_project("a.png"), os.path.join("/project", "a.png")
+            )
+            os.environ.pop("CLAUDE_PROJECT_DIR")
+            self.assertEqual(mcp_server._from_project("a.png"), "a.png")
 
     def test_mcp_cost_logging_never_persists_raw_interaction_id(self) -> None:
         raw_identifier = "synthetic-mcp-interaction-id-never-persist"
@@ -1548,6 +1723,59 @@ class McpTests(unittest.TestCase):
         self.assertNotIn(overlarge_integer, result.stdout)
         self.assertEqual(responses[2], {"jsonrpc": "2.0", "id": 46, "result": {}})
 
+    def test_a_refused_argument_is_named_with_what_was_expected(self) -> None:
+        brief = visual_brief()
+        brief["direction"] = {"mode": "wild", "thesis": "t", "signature": "s"}
+        reference = {"path": "a.png", "role": "object", "purpose": "p"}
+        cases: tuple[tuple[str, dict[str, Any], tuple[str, ...]], ...] = (
+            ("banana_plan", {}, ("prompt is required",)),
+            ("banana_plan", {"prompt": 7}, ("prompt", "string")),
+            (
+                "banana_plan",
+                {"prompt": "p", "thinking_level": "low"},
+                ("thinking_level", "minimal, medium, high"),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "size": "4K"},
+                ("not known", "aspect_ratio", "image_size"),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "references": [reference]},
+                ("references[0].disclosure_alias is required",),
+            ),
+            (
+                "banana_plan",
+                {"prompt": "p", "visual_brief": brief},
+                ("visual_brief.direction.avoid is required",),
+            ),
+            (
+                "banana_portfolio_plan",
+                {
+                    "prompts": ["p"],
+                    "models": ["m"],
+                    "visual_brief": visual_brief(),
+                    "workers": 9,
+                },
+                ("workers", "at most 3"),
+            ),
+            ("banana_typeset", {"image": "a.png"}, ("layers", "font_size")),
+        )
+        for tool, arguments, parts in cases:
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(BananaError) as caught:
+                    _validate_tool_arguments(tool, arguments)
+                self.assertEqual(caught.exception.code, "invalid_arguments")
+                for part in parts:
+                    self.assertIn(part, caught.exception.message)
+
+    def test_every_plan_field_says_what_it_is_for(self) -> None:
+        tools = {tool["name"]: tool["inputSchema"] for tool in tool_definitions()}
+        for name in ("banana_plan", "banana_portfolio_plan"):
+            for field, rules in tools[name]["properties"].items():
+                self.assertTrue(rules.get("description"), f"{name}.{field}")
+
     def test_tool_schema_validation_never_reflects_malformed_values(self) -> None:
         private_value = "synthetic-private-tool-value-never-echo"
         cases = (
@@ -1771,6 +1999,90 @@ class McpTests(unittest.TestCase):
             with self.assertRaises(BananaError) as caught:
                 call_tool("banana_typeset", arguments)
             self.assertEqual(caught.exception.code, "output_exists")
+
+    def test_a_file_error_in_a_tool_leaves_the_server_running(self) -> None:
+        """An unopenable folder and an overlong name end the call, not the server."""
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "source.png"
+            image.write_bytes(PNG_1X1)
+            outputs = [Path(directory) / f"{'n' * 300}.svg"]
+            closed = Path(directory) / "closed"
+            closed.mkdir()
+            if os.name == "posix" and os.geteuid() != 0:
+                closed.chmod(0)
+                outputs.append(closed / "exact.svg")
+            messages: list[dict[str, Any]] = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18"},
+                },
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            ]
+            for number, output in enumerate(outputs, start=2):
+                arguments = {
+                    "image": str(image),
+                    "text": "Exact copy",
+                    "output": str(output),
+                    "x": 0.1,
+                    "y": 0.5,
+                    "font_size": 0.2,
+                }
+                messages.append(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": number,
+                        "method": "tools/call",
+                        "params": {"name": "banana_typeset", "arguments": arguments},
+                    }
+                )
+            messages.append({"jsonrpc": "2.0", "id": 9, "method": "ping"})
+            try:
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "mcp_server.py")],
+                    cwd=ROOT,
+                    input="".join(json.dumps(message) + "\n" for message in messages),
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                    timeout=20,
+                )
+            finally:
+                closed.chmod(0o700)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answers = {
+            answer["id"]: answer
+            for answer in map(json.loads, result.stdout.split("\n")[:-1])
+        }
+        self.assertEqual(answers[9]["result"], {})
+        for number in range(2, 2 + len(outputs)):
+            self.assertTrue(answers[number]["result"]["isError"])
+
+    def test_a_file_error_in_a_paid_tool_never_says_that_nothing_was_sent(self) -> None:
+        for definition in tool_definitions():
+            tool = definition["name"]
+            paid = "anthropic/requiresUserInteraction" in definition.get("_meta", {})
+            with (
+                self.subTest(tool=tool),
+                mock.patch.object(mcp_server, "_validate_tool_arguments"),
+                mock.patch.object(
+                    mcp_server, "call_tool", side_effect=PermissionError(13, "Denied")
+                ),
+            ):
+                response = handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool, "arguments": {}},
+                    }
+                )
+                assert response is not None
+                error = json.loads(response["result"]["content"][0]["text"])
+                self.assertEqual(error["code"], "file_access_failed")
+                self.assertIn("Denied", error["message"])
+                self.assertEqual("spend page" in error["message"], paid)
 
     def test_mcp_typeset_supports_ordered_text_and_logo_layers(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

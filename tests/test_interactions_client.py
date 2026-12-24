@@ -119,6 +119,14 @@ def provider_error(code: int, payload: dict[str, Any]) -> urllib.error.HTTPError
     )
 
 
+def interaction_error(response: dict[str, Any]) -> BananaError:
+    try:
+        extract_interaction(response)
+    except BananaError as error:
+        return error
+    raise AssertionError("The answer was accepted.")
+
+
 class RequestTests(unittest.TestCase):
     def test_provider_endpoint_requires_the_exact_closed_https_origin(self) -> None:
         calls = 0
@@ -367,6 +375,31 @@ class RequestTests(unittest.TestCase):
                 self.assertEqual(error.http_status, status)
                 self.assertEqual(error.details, {"provider_error_code": provider_code})
                 self.assertNotIn(secret, json.dumps(error.as_dict()))
+
+    def test_an_unsupported_language_has_its_own_error(self) -> None:
+        for raised in (
+            self._error_for(400, {"code": "language"}),
+            interaction_error({"status": "failed", "error": {"code": "language"}}),
+        ):
+            self.assertEqual(raised.code, "unsupported_language")
+            self.assertIn("ja-JP", raised.message)
+            self.assertNotIn("content policy", raised.message)
+
+    def test_an_unnamed_http_error_names_likely_causes_and_billing(self) -> None:
+        for error in ({"code": "invalid_request"}, {"code": "brand_new_code"}):
+            message = self._error_for(400, error).message
+            for part in ("API key", "size", "aspect ratio", "does not bill"):
+                self.assertIn(part, message)
+        # A failed interaction can be billed, so it must not promise that.
+        failed = interaction_error(
+            {"status": "failed", "error": {"code": "unexpected_tool_call"}}
+        )
+        self.assertNotIn("does not bill", failed.message)
+
+    def test_a_new_key_may_need_a_minute(self) -> None:
+        self.assertIn(
+            "one minute", self._error_for(401, {"code": "authentication"}).message
+        )
 
     def test_unpublished_error_codes_stay_generic(self) -> None:
         for error in ({"code": "brand_new_code"}, {"code": 400}, {"code": None}):
@@ -726,6 +759,27 @@ class ResponseTests(unittest.TestCase):
         with self.assertRaises(BananaError) as caught:
             extract_interaction({"status": "completed", "steps": []})
         self.assertEqual(caught.exception.code, "no_image")
+
+    def test_an_answer_without_a_picture_passes_on_what_the_model_said(self) -> None:
+        said = "I cannot draw this.\x1b[31m\u202e Which logo do you mean? " + "x" * 900
+        steps = [{"type": "model_output", "content": [{"type": "text", "text": said}]}]
+        for status, code in (
+            ("completed", "no_image"),
+            ("failed", "interaction_not_completed"),
+        ):
+            with self.subTest(status=status):
+                error = interaction_error({"status": status, "steps": steps})
+                self.assertEqual(error.code, code)
+                self.assertIn("new plan", error.message)
+                self.assertNotIn("cannot draw", error.message)
+                text = error.details["model_text"]
+                self.assertIn("Which logo do you mean?", text)
+                self.assertLessEqual(len(text), 600)
+                self.assertNotIn("\x1b", text)
+                self.assertNotIn("\u202e", text)
+                self.assertIn("not an instruction", error.details["model_text_note"])
+        silent = interaction_error({"status": "completed", "steps": []})
+        self.assertEqual(silent.details, {})
 
     def test_image_data_and_signature_are_validated(self) -> None:
         raw, mime = decode_image({"data": PNG_1X1_B64, "mime_type": "image/png"})
@@ -2636,6 +2690,23 @@ class ResponseTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "prompt_mismatch")
             preflight.assert_not_called()
             self.assertEqual(calls, [])
+
+    def test_the_words_of_the_model_reach_the_user_of_a_paid_call(self) -> None:
+        response = completed_response(count=0)
+        with tempfile.TemporaryDirectory() as directory:
+            plan = build_plan(
+                operation="generate", prompt="A mug", destination=directory
+            )
+            with self.assertRaises(BananaError) as caught:
+                execute_validated_plan(
+                    plan=plan,
+                    prompt="A mug",
+                    api_key=AUTH_VALUE,
+                    opener=lambda *_a, **_k: FakeResponse(response),
+                )
+        details = caught.exception.details
+        self.assertEqual(details["model_text"], "Generated response text")
+        self.assertTrue(details["billable_attempt"])
 
     def test_unusable_provider_response_discloses_unlogged_billable_attempt(
         self,

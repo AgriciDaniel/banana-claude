@@ -22,3 +22,8 @@
 {"id": "T022", "should_load": false, "held_out": false, "request": "Center this image inside the div, it sticks to the left."}
 {"id": "T023", "should_load": false, "held_out": false, "request": "Who painted the Night Watch, and in what year?"}
 {"id": "T024", "should_load": false, "held_out": true, "request": "What does Claude charge for reading an image?"}
+{"id": "T025", "should_load": false, "held_out": false, "request": "Draw a house icon as SVG code that I can edit later."}
+{"id": "T026", "should_load": false, "held_out": true, "request": "Make a ten second video of waves from this one sentence."}
+{"id": "T027", "should_load": false, "held_out": false, "request": "Build our three price tiers as a graphic in HTML and CSS."}
+{"id": "T028", "should_load": true, "held_out": false, "request": "I need a picture of a small house to use as our app icon, as a PNG."}
+{"id": "T029", "should_load": true, "held_out": true, "request": "Cut the lamp out of this photo and give it a transparent background."}
